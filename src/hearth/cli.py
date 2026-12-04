@@ -66,6 +66,7 @@ def build_parser():
     sub.add_parser("pending")
     sub.add_parser("ping")
     sub.add_parser("resume")
+    sub.add_parser("doctor")
     pause = sub.add_parser("pause")
     pause.add_argument("duration", nargs="?", default="1h")
     log = sub.add_parser("log")
@@ -101,6 +102,13 @@ def main(argv=None):
             print("\n".join(reply["lines"]))
             return 0
         return show(reply)
+    if command == "doctor":
+        reply = send({"op": "doctor"})
+        if not reply.get("ok"):
+            return show(reply)
+        for level, text in reply["checks"]:
+            print(level.upper().ljust(5) + text)
+        return 1 if any(level == "fail" for level, _ in reply["checks"]) else 0
     return show(send({"op": command}))
 
 

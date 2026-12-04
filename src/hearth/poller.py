@@ -3,7 +3,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import notify, paths, store
+from . import health, notify, paths, store
 
 TIMEOUT_SECONDS = 10
 LIST_LIMIT = 200
@@ -58,6 +58,12 @@ def reference(device, request_id):
 
 
 def poll(engine, fetch=fetch_decisions, drain=True):
+    outcome = settle(engine, fetch, drain)
+    health.track(engine, outcome, engine.clock())
+    return outcome
+
+
+def settle(engine, fetch, drain):
     engine.expire(engine.clock())
     if drain and notify.configured():
         notify.call(["drain", "--sender", engine.sender])

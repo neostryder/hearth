@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-from . import actions, notify as notify_module, paths, policy as policy_module, store
+from . import actions, health, notify as notify_module, paths, policy as policy_module, store
 from .strings import TEXT, WHAT
 
 EXPIRE_SECONDS = 86400
@@ -85,6 +85,7 @@ class Core:
             "pause": self.op_pause,
             "resume": self.op_resume,
             "log": self.op_log,
+            "doctor": self.op_doctor,
         }
 
     def handle(self, message, peer_uid):
@@ -279,6 +280,9 @@ class Core:
         except (TypeError, ValueError):
             count = 20
         return {"ok": True, "lines": store.tail(paths.ACTIVITY_LOG, count)}
+
+    def op_doctor(self, message, peer_uid, now):
+        return {"ok": True, "checks": [list(line) for line in health.checks(self, now)]}
 
     def spawn(self, request_id):
         script = os.path.join(paths.LIB, "hearthd.py")
