@@ -1,0 +1,106 @@
+import pwd
+import shutil
+import subprocess
+
+OUTPUT_LIMIT = 4000
+BUSY_PROCESSES = ("gamescope", "reaper", "zoom")
+
+
+def package_manager():
+    for name in ("rpm-ostree", "dnf", "apt-get"):
+        if shutil.which(name):
+            return name
+    return None
+
+
+def as_user(user, argv):
+    home = pwd.getpwnam(user).pw_dir
+    path = home + "/.local/bin:/usr/local/bin:/usr/bin:/bin"
+    return ["runuser", "-u", user, "--", "env", "HOME=" + home, "PATH=" + path] + argv
+
+
+def steps_for(action, args, config):
+    if action == "diag.disk":
+        return [["df", "-h", "-x", "tmpfs", "-x", "devtmpfs"]]
+    if action == "diag.uptime":
+        return [["uptime"]]
+    if action == "diag.journal":
+        return [["journalctl", "-p", "warning", "-n", args.get("lines", "100"), "--no-pager"]]
+    if action == "diag.network":
+        return [["ip", "-brief", "address"], ["ip", "route"], ["ping", "-c", "2", "-W", "2", "1.1.1.1"]]
+    if action == "diag.services":
+        return [["systemctl", "--failed", "--no-pager"]]
+    if action == "diag.updates":
+        found = [["flatpak", "remote-ls", "--updates"]]
+        if package_manager() == "rpm-ostree":
+            found.insert(0, ["rpm-ostree", "status"])
+        return found
+    if action == "diag.os":
+        return [["cat", "/etc/os-release"], ["uname", "-r"]]
+    if action == "update.os":
+        manager = package_manager()
+        if manager == "rpm-ostree":
+            return [["rpm-ostree", "upgrade"]]
+        if manager == "dnf":
+            return [["dnf", "-y", "upgrade", "--security"]]
+        if manager == "apt-get":
+            return [["apt-get", "update"], ["apt-get", "-y", "upgrade"]]
+        return None
+    if action == "update.flatpak":
+        return [["flatpak", "update", "-y", "--noninteractive"]]
+    if action == "update.hermes":
+        user = config.get("primary_user")
+        if not user:
+            return None
+        return [as_user(user, ["hermes", "update", "--no-backup", "--yes"])]
+    if action == "install.flatpak":
+        return [["flatpak", "install", "-y", "--noninteractive", "flathub", args["app"]]]
+    if action == "install.package":
+        manager = package_manager()
+        if manager == "rpm-ostree":
+            return [["rpm-ostree", "install", "--idempotent", args["name"]]]
+        if manager == "dnf":
+            return [["dnf", "-y", "install", args["name"]]]
+        if manager == "apt-get":
+            return [["apt-get", "-y", "install", args["name"]]]
+        return None
+    if action == "system.restart":
+        return [["shutdown", "-r", "+1", "Hearth restart in one minute"]]
+    if action == "run":
+        return [["/bin/sh", "-c", args["command"]]]
+    return None
+
+
+def is_busy(run=subprocess.run):
+    for name in BUSY_PROCESSES:
+        result = run(["pgrep", "-x", name], capture_output=True, text=True)
+        if result.returncode == 0:
+            return True
+    return False
+
+
+def execute(action, args, config, run=subprocess.run, busy=is_busy):
+    if action == "system.restart" and busy():
+        return {"ok": False, "exit": None, "output": "", "reason": "busy"}
+    steps = steps_for(action, args, config)
+    if steps is None:
+        return {"ok": False, "exit": None, "output": "", "reason": "unsupported"}
+    collected = []
+    last = 0
+    for argv in steps:
+        try:
+            result = run(argv, capture_output=True, text=True, timeout=3600)
+        except FileNotFoundError:
+            collected.append(argv[0] + ": not installed")
+            last = 127
+            continue
+        except subprocess.TimeoutExpired:
+            collected.append(argv[0] + ": timed out")
+            last = 124
+            break
+        collected.append((result.stdout or "") + (result.stderr or ""))
+        last = result.returncode
+        if result.returncode != 0 and not action.startswith("diag."):
+            break
+    output = "\n".join(collected)[-OUTPUT_LIMIT:]
+    return {"ok": last == 0, "exit": last, "output": output, "reason": None if last == 0 else "exit " + str(last)}

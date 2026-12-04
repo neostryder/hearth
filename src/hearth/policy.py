@@ -1,0 +1,130 @@
+import copy
+import json
+import os
+import re
+
+DEFAULT_POLICY = {
+    "version": 1,
+    "auto_actions": [
+        "diag.disk",
+        "diag.uptime",
+        "diag.journal",
+        "diag.network",
+        "diag.services",
+        "diag.updates",
+        "diag.os",
+        "update.os",
+        "update.flatpak",
+        "update.hermes",
+    ],
+    "vetted_installs": {
+        "flatpak": [
+            "org.mozilla.firefox",
+            "com.google.Chrome",
+            "us.zoom.Zoom",
+            "org.videolan.VLC",
+            "org.libreoffice.LibreOffice",
+            "com.discordapp.Discord",
+        ]
+    },
+    "restart_window": {"start": "02:00", "end": "05:00"},
+    "never_self_approve": [
+        "run",
+        "install.remote_tool",
+        "security.change",
+        "account.change",
+        "password.change",
+        "hearth.disable",
+        "hearth.remove",
+    ],
+}
+
+ARG_RULES = {
+    "diag.journal": {"lines": r"[0-9]{1,3}"},
+    "install.flatpak": {"app": r"[A-Za-z0-9][A-Za-z0-9_.-]{2,119}"},
+    "install.package": {"name": r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,79}"},
+    "run": {"command": r".{1,2000}"},
+}
+
+KNOWN_ACTIONS = {
+    "diag.disk",
+    "diag.uptime",
+    "diag.journal",
+    "diag.network",
+    "diag.services",
+    "diag.updates",
+    "diag.os",
+    "update.os",
+    "update.flatpak",
+    "update.hermes",
+    "install.flatpak",
+    "install.package",
+    "system.restart",
+    "run",
+}
+
+
+class Decision:
+    def __init__(self, kind, self_approvable=True, why=""):
+        self.kind = kind
+        self.self_approvable = self_approvable
+        self.why = why
+
+
+def load_policy(path):
+    policy = copy.deepcopy(DEFAULT_POLICY)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            policy.update(json.load(handle))
+    except FileNotFoundError:
+        pass
+    return policy
+
+
+def validate_args(action, args):
+    if action not in KNOWN_ACTIONS:
+        return "unknown action"
+    rules = ARG_RULES.get(action, {})
+    if not isinstance(args, dict):
+        return "args must be an object"
+    for key in args:
+        if key not in rules:
+            return "unexpected argument " + str(key)[:40]
+    for key, pattern in rules.items():
+        value = args.get(key)
+        if value is None:
+            if action == "diag.journal" and key == "lines":
+                continue
+            return "missing argument " + key
+        if not isinstance(value, str) or not re.fullmatch(pattern, value, re.S):
+            return "bad value for " + key
+        if action == "diag.journal" and not 1 <= int(value) <= 500:
+            return "lines must be 1 to 500"
+    return None
+
+
+def minutes(clock):
+    hours, mins = clock.split(":")
+    return int(hours) * 60 + int(mins)
+
+
+def in_window(window, now_minutes):
+    start = minutes(window["start"])
+    end = minutes(window["end"])
+    if start <= end:
+        return start <= now_minutes < end
+    return now_minutes >= start or now_minutes < end
+
+
+def evaluate(policy, action, args, now_minutes):
+    if action not in KNOWN_ACTIONS:
+        return Decision("deny", False, "unknown action")
+    if action in policy["auto_actions"]:
+        return Decision("auto")
+    if action == "install.flatpak" and args.get("app") in policy["vetted_installs"].get("flatpak", []):
+        return Decision("auto")
+    if action == "system.restart" and in_window(policy["restart_window"], now_minutes):
+        return Decision("auto")
+    if action in policy["never_self_approve"]:
+        return Decision("ask", False)
+    return Decision("ask", True)

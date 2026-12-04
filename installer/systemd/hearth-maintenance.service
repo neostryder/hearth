@@ -1,0 +1,8 @@
+[Unit]
+Description=Hearth nightly maintenance requests
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hearth request update.os --reason nightly
+ExecStart=/usr/local/bin/hearth request update.flatpak --reason nightly
+ExecStart=/usr/local/bin/hearth request update.hermes --reason nightly

@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+payload="$here"
+prefix=""
+device=$(hostname -s 2>/dev/null || echo device)
+primary_user=""
+install_hermes=0
+include_desktop=0
+enable_nightly=0
+admin_key=""
+cresset_url=""
+cresset_token_file=""
+
+usage() {
+    cat <<'EOF'
+usage: install-linux.sh [options]
+  --user NAME              the person who uses this computer (required)
+  --device NAME            short name for this computer (default: hostname)
+  --payload DIR            folder holding src, vendor, hermes-skill and installer
+  --cresset-url URL        Cresset address for approval requests
+  --cresset-token-file F   file holding this device's Cresset send token
+  --ssh-admin-key FILE     public key that may sign in as hearth-admin
+  --enable-nightly         turn on the nightly maintenance timer
+  --hermes                 install Hermes for that person with the upstream installer
+  --desktop                with --hermes, build Hermes Desktop too
+  --prefix DIR             install under DIR without touching services (testing)
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --user) primary_user="$2"; shift 2 ;;
+        --device) device="$2"; shift 2 ;;
+        --payload) payload="$2"; shift 2 ;;
+        --cresset-url) cresset_url="$2"; shift 2 ;;
+        --cresset-token-file) cresset_token_file="$2"; shift 2 ;;
+        --ssh-admin-key) admin_key="$2"; shift 2 ;;
+        --enable-nightly) enable_nightly=1; shift ;;
+        --hermes) install_hermes=1; shift ;;
+        --desktop) include_desktop=1; shift ;;
+        --prefix) prefix="$2"; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+fail() { echo "error: $*" >&2; exit 1; }
+say() { echo "-- $*"; }
+
+[ -n "$primary_user" ] || { usage >&2; fail "--user is required"; }
+[ "$(uname -s)" = "Linux" ] || fail "this installer is for Linux"
+if [ -z "$prefix" ]; then
+    [ "$(id -u)" -eq 0 ] || fail "run as root, for example with sudo"
+    command -v systemctl >/dev/null || fail "systemd is required"
+    id "$primary_user" >/dev/null 2>&1 || fail "no such user: $primary_user"
+fi
+command -v python3 >/dev/null || fail "python3 is required"
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || fail "python 3.9 or newer is required"
+for needed in src/hearth src/hearthd.py src/authkeys.py vendor/cresset_notify.py installer/systemd; do
+    [ -e "$payload/$needed" ] || fail "payload is missing $needed"
+done
+
+lib="$prefix/usr/local/lib/hearth"
+bin="$prefix/usr/local/bin"
+etc="$prefix/etc/hearth"
+var="$prefix/var/lib/hearth"
+logdir="$prefix/var/log/hearth"
+units="$prefix/etc/systemd/system"
+
+say "installing helper files"
+install -d -m 755 "$lib" "$bin" "$etc" "$logdir"
+install -d -m 755 "$var"
+install -d -m 700 "$var/requests"
+rm -rf "$lib/hearth"
+cp -r "$payload/src/hearth" "$lib/hearth"
+find "$lib/hearth" -name '__pycache__' -prune -exec rm -rf {} +
+install -m 755 "$payload/src/hearthd.py" "$lib/hearthd.py"
+install -m 755 "$payload/src/authkeys.py" "$lib/authkeys.py"
+install -m 644 "$payload/vendor/cresset_notify.py" "$lib/cresset_notify.py"
+chmod -R go-w "$lib"
+
+cat > "$bin/hearth" <<'EOF'
+#!/bin/sh
+PYTHONPATH=/usr/local/lib/hearth exec /usr/bin/python3 -s -m hearth.cli "$@"
+EOF
+chmod 755 "$bin/hearth"
+if [ -n "$prefix" ]; then
+    sed -i "s#/usr/local/lib/hearth#$lib#" "$bin/hearth"
+fi
+
+say "writing configuration"
+if [ ! -f "$etc/config.json" ]; then
+    python3 - "$etc/config.json" "$device" "$primary_user" <<'EOF'
+import json, sys
+path, device, user = sys.argv[1:4]
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump({"device": device, "primary_user": user, "sender": "hearth-" + device}, handle, indent=2)
+EOF
+    chmod 644 "$etc/config.json"
+fi
+
+if [ -n "$cresset_url" ] && [ -n "$cresset_token_file" ]; then
+    [ -r "$cresset_token_file" ] || fail "cannot read the Cresset token file"
+    install -m 600 "$cresset_token_file" "$etc/cresset-token"
+    python3 - "$etc/cresset.json" "$cresset_url" "$etc/cresset-token" <<'EOF'
+import json, sys
+path, url, token_path = sys.argv[1:4]
+config = {
+    "url": url,
+    "token_key": "hearth",
+    "secret_command": ["cat", token_path],
+    "default_mode": "cresset",
+    "timeout_seconds": 6,
+}
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(config, handle, indent=2)
+EOF
+    chmod 600 "$etc/cresset.json"
+else
+    say "no Cresset settings given, so approval requests will wait locally until they are set"
+fi
+
+if [ -n "$admin_key" ]; then
+    [ -r "$admin_key" ] || fail "cannot read the admin public key"
+    install -m 644 "$admin_key" "$etc/admin_authorized_keys"
+fi
+
+if [ -n "$prefix" ]; then
+    say "prefix install done, services untouched"
+    exit 0
+fi
+
+say "installing services"
+install -m 644 "$payload/installer/systemd/hearth.socket" "$units/hearth.socket"
+install -m 644 "$payload/installer/systemd/hearth@.service" "$units/hearth@.service"
+install -m 644 "$payload/installer/systemd/hearth-maintenance.service" "$units/hearth-maintenance.service"
+install -m 644 "$payload/installer/systemd/hearth-maintenance.timer" "$units/hearth-maintenance.timer"
+systemctl daemon-reload
+systemctl enable --now hearth.socket
+if [ "$enable_nightly" -eq 1 ]; then
+    systemctl enable --now hearth-maintenance.timer
+fi
+
+if [ -n "$admin_key" ]; then
+    say "setting up the administrator account"
+    id hearth-admin >/dev/null 2>&1 || useradd --system --create-home --shell /bin/bash hearth-admin
+    printf 'hearth-admin ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/hearth-admin
+    chmod 440 /etc/sudoers.d/hearth-admin
+    visudo -cf /etc/sudoers.d/hearth-admin >/dev/null || { rm -f /etc/sudoers.d/hearth-admin; fail "sudoers check failed"; }
+    dropin=/etc/ssh/sshd_config.d/50-hearth.conf
+    cat > "$dropin" <<'EOF'
+Match User hearth-admin
+    AuthorizedKeysFile none
+    AuthorizedKeysCommand /usr/local/lib/hearth/authkeys.py
+    AuthorizedKeysCommandUser root
+    AuthenticationMethods publickey
+    PasswordAuthentication no
+EOF
+    if sshd -t 2>/dev/null; then
+        systemctl reload sshd 2>/dev/null || systemctl reload ssh
+    else
+        rm -f "$dropin"
+        fail "the sshd check failed, so the sign-in rule was removed"
+    fi
+fi
+
+skills="$(getent passwd "$primary_user" | cut -d: -f6)/.hermes/skills/devops/hearth"
+say "adding the Hermes skill"
+runuser -u "$primary_user" -- mkdir -p "$skills"
+install -m 644 -o "$primary_user" -g "$(id -gn "$primary_user")" "$payload/hermes-skill/hearth/SKILL.md" "$skills/SKILL.md"
+
+if [ "$install_hermes" -eq 1 ]; then
+    say "installing Hermes for $primary_user with the upstream installer"
+    flags="--non-interactive"
+    [ "$include_desktop" -eq 1 ] && flags="$flags --include-desktop"
+    runuser -u "$primary_user" -- bash -c "curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- $flags"
+fi
+
+say "done"
+/usr/local/bin/hearth ping

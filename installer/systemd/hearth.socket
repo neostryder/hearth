@@ -1,0 +1,11 @@
+[Unit]
+Description=Hearth helper socket
+
+[Socket]
+ListenStream=/run/hearth.sock
+SocketMode=0666
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target

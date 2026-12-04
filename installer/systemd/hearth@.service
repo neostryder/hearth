@@ -1,0 +1,11 @@
+[Unit]
+Description=Hearth helper request handler
+
+[Service]
+ExecStart=/usr/bin/python3 -s /usr/local/lib/hearth/hearthd.py --stdio
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+PrivateTmp=yes
+MemoryMax=256M
+TimeoutStopSec=10
