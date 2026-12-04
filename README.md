@@ -57,3 +57,7 @@ sh tests/e2e.sh
 ```
 
 The end-to-end test needs Linux.
+
+## License
+
+Hearth is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-only), and the full text is in the LICENSE file. If you cannot use the AGPL terms, a separate commercial license is available from the maintainer.
