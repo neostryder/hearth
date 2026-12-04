@@ -26,7 +26,7 @@ def fetch_decisions():
     url, token = settings
     request = urllib.request.Request(
         url + "/v1/decisions?limit=" + str(LIST_LIMIT),
-        headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
+        headers={"Authorization": "Bearer " + token, "Accept": "application/json", "User-Agent": "hearth-device/1"},
     )
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
