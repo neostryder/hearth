@@ -1,13 +1,11 @@
 import os
 import shutil
 import sys
-import tempfile
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+import sandbox  # noqa: E402
 
-TEMP = tempfile.mkdtemp(prefix="hearth-test-")
-os.environ["HEARTH_ROOT"] = TEMP
+TEMP = sandbox.TEMP
 
 from hearth import core, paths, policy, store  # noqa: E402
 

@@ -8,7 +8,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hearth import core, paths, policy, store  # noqa: E402
+from hearth import core, paths, policy, poller, store  # noqa: E402
 
 MESSAGE_LIMIT = 65536
 
@@ -78,10 +78,14 @@ def main():
     parser.add_argument("--stdio", action="store_true")
     parser.add_argument("--serve", action="store_true")
     parser.add_argument("--exec", dest="request_id")
+    parser.add_argument("--poll", action="store_true")
     parser.add_argument("--fake-root-uid", type=int)
     options = parser.parse_args()
     if options.request_id:
         build_core().run_request(options.request_id)
+    elif options.poll:
+        store.ensure_dirs()
+        print(json.dumps(poller.poll(build_core())))
     elif options.stdio:
         serve_stdio()
     elif options.serve:

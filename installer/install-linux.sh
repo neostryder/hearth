@@ -137,8 +137,13 @@ install -m 644 "$payload/installer/systemd/hearth.socket" "$units/hearth.socket"
 install -m 644 "$payload/installer/systemd/hearth@.service" "$units/hearth@.service"
 install -m 644 "$payload/installer/systemd/hearth-maintenance.service" "$units/hearth-maintenance.service"
 install -m 644 "$payload/installer/systemd/hearth-maintenance.timer" "$units/hearth-maintenance.timer"
+install -m 644 "$payload/installer/systemd/hearth-poll.service" "$units/hearth-poll.service"
+install -m 644 "$payload/installer/systemd/hearth-poll.timer" "$units/hearth-poll.timer"
 systemctl daemon-reload
 systemctl enable --now hearth.socket
+if [ -f "$etc/cresset.json" ]; then
+    systemctl enable --now hearth-poll.timer
+fi
 if [ "$enable_nightly" -eq 1 ]; then
     systemctl enable --now hearth-maintenance.timer
 fi

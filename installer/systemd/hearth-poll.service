@@ -1,0 +1,6 @@
+[Unit]
+Description=Hearth approval check
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -s /usr/local/lib/hearth/hearthd.py --poll
