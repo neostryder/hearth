@@ -1,8 +1,10 @@
+import fcntl
 import json
 import os
 import re
 import time
 import uuid
+from contextlib import contextmanager
 
 from . import paths
 
@@ -13,6 +15,17 @@ def ensure_dirs():
     os.makedirs(paths.REQUEST_DIR, mode=0o700, exist_ok=True)
     os.makedirs(paths.LOG, mode=0o755, exist_ok=True)
     os.makedirs(paths.VAR, mode=0o755, exist_ok=True)
+
+
+@contextmanager
+def locked():
+    ensure_dirs()
+    fd = os.open(os.path.join(paths.VAR, "requests.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def new_id():
@@ -98,7 +111,6 @@ def read_pause(now):
     except (FileNotFoundError, ValueError):
         return None
     if until and until <= now:
-        clear_pause()
         return None
     return until
 

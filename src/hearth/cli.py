@@ -18,6 +18,8 @@ def send(message):
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         connection.connect(paths.SOCK)
+    except PermissionError:
+        return {"ok": False, "error": "this account is not allowed to use Hearth (it must be in the hearth group)"}
     except OSError:
         return {"ok": False, "error": "the helper is not running"}
     connection.sendall((json.dumps(message) + "\n").encode("utf-8"))

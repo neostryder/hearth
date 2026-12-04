@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import pwd
 import shutil
@@ -11,6 +13,7 @@ from .strings import TEXT, WHAT
 EXPIRE_SECONDS = 86400
 PAUSE_LIMIT = 7 * 86400
 LOG_LIMIT = 200
+DESCRIPTION_LIMIT = 1000
 
 
 def describe(action, args):
@@ -37,9 +40,24 @@ def user_name(uid):
         return str(uid)
 
 
+def decision_detail(item):
+    reason = " ".join(item["reason"].splitlines())[:200]
+    reason = reason.encode("utf-8", errors="replace").decode("utf-8")
+    suffix = "\nRequester says (untrusted): " + reason if reason else ""
+    action, args = item["action"], item["args"]
+    if action != "run":
+        return action + " " + json.dumps(args, sort_keys=True) + suffix
+    command = args["command"]
+    header = "run command:\n"
+    if len(header + command + suffix) > DESCRIPTION_LIMIT:
+        digest = hashlib.sha256(command.encode("utf-8")).hexdigest()[:12]
+        command = command[:600] + "\n[Truncated: {} characters, sha256 {}]".format(len(command), digest)
+    return header + command + suffix
+
+
 class Core:
     def __init__(self, config, policy, notifier=notify_module, launch=None, clock=time.time,
-                 run=subprocess.run, busy=actions.is_busy):
+                 run=subprocess.run, busy=actions.is_busy, operator_uid=None):
         self.config = config
         self.policy = policy
         self.notifier = notifier
@@ -49,6 +67,13 @@ class Core:
         self.busy = busy
         self.sender = config.get("sender") or "hearth-" + config.get("device", "device")
         self.device = config.get("device", "device")
+        self.operator_uid = operator_uid
+        primary_user = config.get("primary_user")
+        if self.operator_uid is None and isinstance(primary_user, str) and primary_user:
+            try:
+                self.operator_uid = pwd.getpwnam(primary_user).pw_uid
+            except (KeyError, ValueError):
+                pass
         self.operations = {
             "ping": self.op_ping,
             "request": self.op_request,
@@ -65,19 +90,29 @@ class Core:
     def handle(self, message, peer_uid):
         if not isinstance(message, dict):
             return {"ok": False, "error": "bad message"}
-        operation = self.operations.get(message.get("op"))
+        name = message.get("op")
+        operation = self.operations.get(name) if isinstance(name, str) else None
         if operation is None:
             return {"ok": False, "error": "unknown operation"}
+        if peer_uid != 0 and name != "ping":
+            if name == "grant":
+                return {"ok": False, "error": TEXT["need_root"]}
+            if self.operator_uid is None or peer_uid != self.operator_uid:
+                return {"ok": False, "error": "not allowed"}
         now = self.clock()
         self.expire(now)
         return operation(message, peer_uid, now)
 
     def expire(self, now):
-        for item in store.pending():
-            if now - item["ts"] > EXPIRE_SECONDS:
-                item["state"] = "expired"
-                store.save(item)
-                store.activity(self.line(item, TEXT["expired"]), now)
+        with store.locked():
+            for item in store.pending():
+                self.expire_item(item, now)
+
+    def expire_item(self, item, now):
+        if now - item["ts"] > EXPIRE_SECONDS:
+            item["state"] = "expired"
+            store.save(item)
+            store.activity(self.line(item, TEXT["expired"]), now)
 
     def who_label(self, item):
         return TEXT["who_" + item["who"]]
@@ -87,6 +122,9 @@ class Core:
         return asked + " " + tail
 
     def view(self, item):
+        result = item.get("result")
+        if result is not None and "lines" not in result:
+            result = dict(result, output=actions.redact_output(result["output"]))
         return {
             "id": item["id"],
             "action": item["action"],
@@ -95,7 +133,7 @@ class Core:
             "who": item["who"],
             "self_approvable": item["self_approvable"],
             "reason": item["reason"],
-            "result": item.get("result"),
+            "result": result,
         }
 
     def paused_reply(self, now):
@@ -119,9 +157,6 @@ class Core:
             return {"ok": False, "error": TEXT["unknown_action"]}
         if problem:
             return {"ok": False, "error": TEXT["bad_args"].format(why=problem)}
-        paused = self.paused_reply(now)
-        if paused:
-            return paused
         decision = policy_module.evaluate(self.policy, action, args, local_minutes(now))
         who = "admin" if peer_uid == 0 else ("hermes" if message.get("via") == "hermes" else "user")
         item = {
@@ -135,25 +170,27 @@ class Core:
             "state": "approved" if decision.kind == "auto" else "pending",
             "approver": "policy" if decision.kind == "auto" else None,
         }
-        store.save(item)
+        with store.locked():
+            paused = self.paused_reply(now)
+            if paused:
+                return paused
+            while store.load(item["id"]) is not None:
+                item["id"] = store.new_id()
+            store.save(item)
         if decision.kind == "auto":
             store.activity(self.line(item, TEXT["auto"]), now)
             self.launch(item["id"])
             return {"ok": True, **self.view(item)}
         store.activity(self.line(item, TEXT["waiting"]), now)
         title = self.sender + ": " + describe(action, args)
-        detail = self.device + " | " + self.who_label(item) + " asked | " + describe(action, args)
-        if action == "run":
-            detail += " | " + args["command"][:300]
-        if item["reason"]:
-            detail += " | " + item["reason"]
-        if not decision.self_approvable:
-            detail += " | only you can approve this"
-        outcome = self.notifier.ask(self.sender, title, detail, "hearth:" + self.device + ":" + item["id"])
+        outcome = self.notifier.ask(self.sender, title, decision_detail(item),
+                                    "hearth:" + self.device + ":" + item["id"])
         if outcome is None:
             store.activity(TEXT["notify_skipped"], now)
-        item["notified"] = outcome is not None and outcome.get("exit") == 0
-        store.save(item)
+        with store.locked():
+            item = store.load(item["id"])
+            item["notified"] = outcome is not None and outcome.get("exit") == 0
+            store.save(item)
         return {"ok": True, **self.view(item)}
 
     def op_status(self, message, peer_uid, now):
@@ -165,29 +202,33 @@ class Core:
     def op_pending(self, message, peer_uid, now):
         return {"ok": True, "items": [self.view(item) for item in store.pending()]}
 
-    def settle(self, message, peer_uid, now, by_admin):
+    def pending_item(self, message, now):
         item = store.load(message.get("id"))
         if item is None:
             return None, {"ok": False, "error": TEXT["no_request"]}
+        if item["state"] == "pending":
+            self.expire_item(item, now)
         if item["state"] != "pending":
             return None, {"ok": False, "error": TEXT["not_pending"]}
-        paused = self.paused_reply(now)
-        if paused:
-            return None, paused
-        if not by_admin and not item["self_approvable"]:
-            return None, {"ok": False, "error": TEXT["only_admin"]}
         return item, None
 
     def op_approve(self, message, peer_uid, now):
         by_admin = peer_uid == 0
-        item, failure = self.settle(message, peer_uid, now, by_admin)
-        if failure:
-            return failure
-        item["state"] = "approved"
-        item["approver"] = "admin" if by_admin else "self:" + user_name(peer_uid)
-        store.save(item)
-        tail = TEXT["approved_admin"] if by_admin else TEXT["approved_self"]
-        store.activity(self.line(item, tail), now)
+        approver = "admin" if by_admin else "self:" + user_name(peer_uid)
+        with store.locked():
+            item, failure = self.pending_item(message, now)
+            if failure:
+                return failure
+            paused = self.paused_reply(now)
+            if paused:
+                return paused
+            if not by_admin and not item["self_approvable"]:
+                return {"ok": False, "error": TEXT["only_admin"]}
+            item["state"] = "approved"
+            item["approver"] = approver
+            store.save(item)
+            tail = TEXT["approved_admin"] if by_admin else TEXT["approved_self"]
+            store.activity(self.line(item, tail), now)
         self.launch(item["id"])
         return {"ok": True, **self.view(item)}
 
@@ -197,15 +238,15 @@ class Core:
         return self.op_approve(message, peer_uid, now)
 
     def op_deny(self, message, peer_uid, now):
-        item = store.load(message.get("id"))
-        if item is None:
-            return {"ok": False, "error": TEXT["no_request"]}
-        if item["state"] != "pending":
-            return {"ok": False, "error": TEXT["not_pending"]}
-        item["state"] = "denied"
-        item["approver"] = "admin" if peer_uid == 0 else "self:" + user_name(peer_uid)
-        store.save(item)
-        store.activity(self.line(item, TEXT["denied"]), now)
+        approver = "admin" if peer_uid == 0 else "self:" + user_name(peer_uid)
+        with store.locked():
+            item, failure = self.pending_item(message, now)
+            if failure:
+                return failure
+            item["state"] = "denied"
+            item["approver"] = approver
+            store.save(item)
+            store.activity(self.line(item, TEXT["denied"]), now)
         return {"ok": True, **self.view(item)}
 
     def op_pause(self, message, peer_uid, now):
@@ -221,13 +262,15 @@ class Core:
         else:
             until = 0
             text = TEXT["paused_now_forever"]
-        store.set_pause(until)
-        store.activity(text, now)
+        with store.locked():
+            store.set_pause(until)
+            store.activity(text, now)
         return {"ok": True, "message": text}
 
     def op_resume(self, message, peer_uid, now):
-        store.clear_pause()
-        store.activity(TEXT["resumed"], now)
+        with store.locked():
+            store.clear_pause()
+            store.activity(TEXT["resumed"], now)
         return {"ok": True, "message": TEXT["resumed"]}
 
     def op_log(self, message, peer_uid, now):
@@ -246,17 +289,42 @@ class Core:
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
 
+    def execution_problem(self, item, now):
+        if store.read_pause(now) is not None:
+            return "remote help was paused"
+        problem = policy_module.validate_args(item["action"], item["args"])
+        if problem:
+            return problem
+        decision = policy_module.evaluate(self.policy, item["action"], item["args"], local_minutes(now))
+        if (decision.kind == "deny"
+                or (item["approver"] == "policy" and decision.kind != "auto")
+                or (item["approver"].startswith("self:") and not decision.self_approvable)):
+            return "the current policy requires a different approval"
+        return None
+
     def run_request(self, request_id):
-        item = store.load(request_id)
-        if item is None or item["state"] != "approved":
-            return None
-        item["state"] = "running"
-        store.save(item)
-        now = self.clock()
-        result = actions.execute(item["action"], item["args"], self.config, run=self.run, busy=self.busy)
-        item["result"] = result
-        item["state"] = "done" if result["ok"] else "failed"
-        store.save(item)
+        with store.locked():
+            item = store.load(request_id)
+            if item is None or item["state"] != "approved":
+                return None
+            now = self.clock()
+            problem = self.execution_problem(item, now)
+            if problem:
+                result = {"ok": False, "exit": None, "output": "", "reason": problem, "lines": 0}
+                item["result"] = result
+                item["state"] = "failed"
+            else:
+                item["state"] = "running"
+            store.save(item)
+        if not problem:
+            result = actions.execute(item["action"], item["args"], self.config, run=self.run, busy=self.busy)
+            with store.locked():
+                item = store.load(request_id)
+                if item is None or item["state"] != "running":
+                    return None
+                item["result"] = result
+                item["state"] = "done" if result["ok"] else "failed"
+                store.save(item)
         if result["ok"]:
             tail = TEXT["done"]
         elif result["reason"] == "busy":
@@ -267,7 +335,7 @@ class Core:
         store.record({"id": item["id"], "action": item["action"], "args": item["args"],
                       "who": item["who"], "approver": item["approver"], "ok": result["ok"]}, now)
         severity = "transactional" if item["approver"] == "policy" else "info"
-        summary = describe(item["action"], item["args"]) + ": " + ("done" if result["ok"] else "failed")
-        self.notifier.send(self.sender, self.device + " " + summary, tail + " " + result["output"][-400:],
+        summary = "{} | exit {} | {} output lines".format(item["action"], result["exit"], result["lines"])
+        self.notifier.send(self.sender, self.device + " " + item["action"], summary,
                            severity=severity, fingerprint="hearth:" + self.device + ":" + item["action"])
         return item

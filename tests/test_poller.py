@@ -1,7 +1,10 @@
+import io
 import os
+import runpy
 import shutil
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 import sandbox  # noqa: E402
 
@@ -24,7 +27,7 @@ class PollerTests(unittest.TestCase):
         os.makedirs(TEMP)
         self.launched = []
         self.engine = core.Core({"device": "box"}, policy.DEFAULT_POLICY, notifier=Notifier(),
-                                launch=self.launched.append, clock=lambda: 1767614400)
+                                launch=self.launched.append, clock=lambda: 1767614400, operator_uid=1000)
         reply = self.engine.handle({"op": "request", "action": "install.flatpak",
                                     "args": {"app": "com.example.Thing"}}, 1000)
         self.request_id = reply["id"]
@@ -74,6 +77,68 @@ class PollerTests(unittest.TestCase):
         self.engine.handle({"op": "pause", "seconds": 600}, 1000)
         self.run_poll([self.decision(state="answered", option_id="approve")])
         self.assertEqual(store.load(self.request_id)["state"], "pending")
+
+    def test_local_denial_wins_while_poller_is_fetching(self):
+        def fetch():
+            self.engine.handle({"op": "deny", "id": self.request_id}, 1000)
+            return [self.decision(state="answered", option_id="approve")]
+
+        self.assertEqual(poller.poll(self.engine, fetch=fetch, drain=False)["settled"], 0)
+        self.assertEqual(store.load(self.request_id)["state"], "denied")
+        self.assertEqual(self.launched, [])
+
+    def test_poller_does_not_approve_a_request_that_expired_during_fetch(self):
+        def fetch():
+            self.engine.clock = lambda: 1767614400 + core.EXPIRE_SECONDS + 1
+            return [self.decision(state="answered", option_id="approve")]
+
+        self.assertEqual(poller.poll(self.engine, fetch=fetch, drain=False)["settled"], 0)
+        self.assertEqual(store.load(self.request_id)["state"], "expired")
+        self.assertEqual(self.launched, [])
+
+
+class TransportTests(unittest.TestCase):
+    def test_untrusted_schemes_are_refused_before_opening(self):
+        for url in ("http://example.test", "http://localhost.example.test", "file:///example", "https:///example"):
+            with self.subTest(url=url), patch.object(poller, "read_settings", return_value=(url, "dummy")):
+                with patch.object(poller.urllib.request, "build_opener") as build:
+                    self.assertIsNone(poller.fetch_decisions())
+                build.assert_not_called()
+
+    def test_https_and_development_hosts_are_allowed(self):
+        for url in ("https://example.test", "http://localhost:8000", "http://127.0.0.1:8000"):
+            with self.subTest(url=url), patch.object(poller, "read_settings", return_value=(url, "dummy")):
+                with patch.object(poller.urllib.request, "build_opener") as build:
+                    build.return_value.open.return_value = io.BytesIO(b'{"decisions": []}')
+                    self.assertEqual(poller.fetch_decisions(), [])
+                request = build.return_value.open.call_args.args[0]
+                self.assertEqual(request.full_url, url + "/v1/decisions?limit=200")
+
+    def redirecting_opener(self, *handlers):
+        redirect = handlers[-1]
+        opener = Mock()
+
+        def redirect_response(request, timeout):
+            redirect.http_error_302(request, io.BytesIO(), 302, "Found",
+                                    {"location": "https://other.example.test/"})
+
+        opener.open.side_effect = redirect_response
+        return opener
+
+    def test_poller_refuses_redirects(self):
+        url = "https://example.test"
+        with patch.object(poller, "read_settings", return_value=(url, "dummy")):
+            with patch.object(poller.urllib.request, "build_opener", side_effect=self.redirecting_opener):
+                self.assertIsNone(poller.fetch_decisions())
+
+    def test_client_posts_used_by_drain_refuse_redirects_and_cleartext(self):
+        client = runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "vendor", "cresset_notify.py"))
+        with patch.object(poller.urllib.request, "build_opener", side_effect=self.redirecting_opener) as build:
+            with self.assertRaises(client["NetworkError"]):
+                client["http_post"]("http://example.test", "/v1/events", "dummy", {}, 10)
+            build.assert_not_called()
+            with self.assertRaisesRegex(client["NetworkError"], "HTTP 302"):
+                client["http_post"]("https://example.test", "/v1/events", "dummy", {}, 10)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ export HEARTH_ROOT="$work"
 lib="$work/usr/local/lib/hearth"
 mkdir -p "$lib" "$work/etc/hearth" "$work/run"
 cp -r "$here/src/hearth" "$here/src/hearthd.py" "$lib/"
-printf '{"device":"e2e-box"}' > "$work/etc/hearth/config.json"
+python3 -c 'import json, sys; print(json.dumps({"device": "e2e-box", "primary_user": sys.argv[1]}))' "$(id -un)" > "$work/etc/hearth/config.json"
 uid=$(id -u)
 python3 "$lib/hearthd.py" --serve --fake-root-uid "$uid" &
 server=$!

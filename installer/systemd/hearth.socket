@@ -3,7 +3,8 @@ Description=Hearth helper socket
 
 [Socket]
 ListenStream=/run/hearth.sock
-SocketMode=0666
+SocketGroup=hearth
+SocketMode=0660
 Accept=yes
 MaxConnections=16
 

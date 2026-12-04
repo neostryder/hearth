@@ -70,16 +70,60 @@ logdir="$prefix/var/log/hearth"
 units="$prefix/etc/systemd/system"
 
 say "installing helper files"
-install -d -m 755 "$lib" "$bin" "$etc" "$logdir"
+install -d -m 755 "$(dirname "$lib")" "$bin" "$etc" "$logdir"
 install -d -m 755 "$var"
 install -d -m 700 "$var/requests"
-rm -rf "$lib/hearth"
-cp -r "$payload/src/hearth" "$lib/hearth"
-find "$lib/hearth" -name '__pycache__' -prune -exec rm -rf {} +
-install -m 755 "$payload/src/hearthd.py" "$lib/hearthd.py"
-install -m 755 "$payload/src/authkeys.py" "$lib/authkeys.py"
-install -m 644 "$payload/vendor/cresset_notify.py" "$lib/cresset_notify.py"
-chmod -R go-w "$lib"
+
+backup="$lib.old"
+stage=""
+installed=0
+backed_up=0
+socket_restarted=0
+finish_install() {
+    local status="$1"
+    trap - ERR EXIT
+    set +e
+    if [ "$status" -ne 0 ]; then
+        if [ "$installed" -eq 1 ]; then
+            rm -rf -- "$lib"
+        fi
+        if [ "$backed_up" -eq 1 ]; then
+            if ! mv -T -- "$backup" "$lib"; then
+                echo "error: cannot restore the previous helper from $backup" >&2
+            elif [ "$socket_restarted" -eq 1 ]; then
+                systemctl restart hearth.socket
+            fi
+        fi
+    elif [ "$backed_up" -eq 1 ]; then
+        rm -rf -- "$backup" || status=$?
+    fi
+    if [ -n "$stage" ]; then
+        rm -rf -- "$stage"
+    fi
+    exit "$status"
+}
+
+if [ -e "$backup" ]; then
+    [ ! -e "$lib" ] || fail "a previous install left a backup at $backup"
+    mv -T -- "$backup" "$lib"
+fi
+trap 'finish_install "$?"' ERR EXIT
+stage=$(mktemp -d "$lib.new.XXXXXXXX")
+chmod 755 "$stage"
+cp -r "$payload/src/hearth" "$stage/hearth"
+find "$stage/hearth" -name '__pycache__' -prune -exec rm -rf {} +
+install -m 755 "$payload/src/hearthd.py" "$stage/hearthd.py"
+install -m 755 "$payload/src/authkeys.py" "$stage/authkeys.py"
+install -m 644 "$payload/vendor/cresset_notify.py" "$stage/cresset_notify.py"
+chmod -R go-w "$stage"
+(cd "$stage" && PYTHONPATH="$PWD" python3 -s -B -c 'import hearthd, authkeys, cresset_notify; from hearth import cli')
+
+if [ -e "$lib" ]; then
+    mv -T -- "$lib" "$backup"
+    backed_up=1
+fi
+mv -T -- "$stage" "$lib"
+installed=1
 
 cat > "$bin/hearth" <<'EOF'
 #!/bin/sh
@@ -133,6 +177,9 @@ if [ -n "$prefix" ]; then
 fi
 
 say "installing services"
+operator=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["primary_user"])' "$etc/config.json")
+getent group hearth >/dev/null || groupadd --system hearth
+usermod -a -G hearth -- "$operator"
 install -m 644 "$payload/installer/systemd/hearth.socket" "$units/hearth.socket"
 install -m 644 "$payload/installer/systemd/hearth@.service" "$units/hearth@.service"
 install -m 644 "$payload/installer/systemd/hearth-maintenance.service" "$units/hearth-maintenance.service"
@@ -140,7 +187,9 @@ install -m 644 "$payload/installer/systemd/hearth-maintenance.timer" "$units/hea
 install -m 644 "$payload/installer/systemd/hearth-poll.service" "$units/hearth-poll.service"
 install -m 644 "$payload/installer/systemd/hearth-poll.timer" "$units/hearth-poll.timer"
 systemctl daemon-reload
-systemctl enable --now hearth.socket
+systemctl enable hearth.socket
+socket_restarted=1
+systemctl restart hearth.socket
 if [ -f "$etc/cresset.json" ]; then
     systemctl enable --now hearth-poll.timer
 fi
@@ -183,5 +232,5 @@ if [ "$install_hermes" -eq 1 ]; then
     runuser -u "$primary_user" -- bash -c "curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- $flags"
 fi
 
-say "done"
 /usr/local/bin/hearth ping
+say "done"

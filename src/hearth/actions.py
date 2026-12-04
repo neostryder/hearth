@@ -1,8 +1,10 @@
 import pwd
+import re
 import shutil
 import subprocess
 
 OUTPUT_LIMIT = 4000
+SECRET_LINE = re.compile(r"token|secret|password|key\s*=|bearer|[a-z0-9+/_-]{32,}", re.I)
 BUSY_PROCESSES = ("gamescope", "reaper", "zoom")
 
 
@@ -79,17 +81,22 @@ def is_busy(run=subprocess.run):
     return False
 
 
+def redact_output(output):
+    return "\n".join("[redacted]" if SECRET_LINE.search(line) else line
+                     for line in output.splitlines())[-OUTPUT_LIMIT:]
+
+
 def execute(action, args, config, run=subprocess.run, busy=is_busy):
     if action == "system.restart" and busy():
-        return {"ok": False, "exit": None, "output": "", "reason": "busy"}
+        return {"ok": False, "exit": None, "output": "", "reason": "busy", "lines": 0}
     steps = steps_for(action, args, config)
     if steps is None:
-        return {"ok": False, "exit": None, "output": "", "reason": "unsupported"}
+        return {"ok": False, "exit": None, "output": "", "reason": "unsupported", "lines": 0}
     collected = []
     last = 0
     for argv in steps:
         try:
-            result = run(argv, capture_output=True, text=True, timeout=3600)
+            result = run(argv, capture_output=True, text=True, errors="replace", timeout=3600)
         except FileNotFoundError:
             collected.append(argv[0] + ": not installed")
             last = 127
@@ -98,9 +105,11 @@ def execute(action, args, config, run=subprocess.run, busy=is_busy):
             collected.append(argv[0] + ": timed out")
             last = 124
             break
-        collected.append((result.stdout or "") + (result.stderr or ""))
+        collected.extend(text for text in (result.stdout, result.stderr) if text)
         last = result.returncode
         if result.returncode != 0 and not action.startswith("diag."):
             break
-    output = "\n".join(collected)[-OUTPUT_LIMIT:]
-    return {"ok": last == 0, "exit": last, "output": output, "reason": None if last == 0 else "exit " + str(last)}
+    output = "\n".join(text.rstrip("\n") for text in collected)
+    return {"ok": last == 0, "exit": last, "output": redact_output(output),
+            "reason": None if last == 0 else "exit " + str(last),
+            "lines": sum(len(text.splitlines()) for text in collected)}

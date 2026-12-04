@@ -43,7 +43,7 @@ ARG_RULES = {
     "diag.journal": {"lines": r"[0-9]{1,3}"},
     "install.flatpak": {"app": r"[A-Za-z0-9][A-Za-z0-9_.-]{2,119}"},
     "install.package": {"name": r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,79}"},
-    "run": {"command": r".{1,2000}"},
+    "run": {"command": r"[^\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]{1,2000}"},
 }
 
 KNOWN_ACTIONS = {
@@ -82,7 +82,7 @@ def load_policy(path):
 
 
 def validate_args(action, args):
-    if action not in KNOWN_ACTIONS:
+    if not isinstance(action, str) or action not in KNOWN_ACTIONS:
         return "unknown action"
     rules = ARG_RULES.get(action, {})
     if not isinstance(args, dict):
@@ -92,7 +92,7 @@ def validate_args(action, args):
             return "unexpected argument " + str(key)[:40]
     for key, pattern in rules.items():
         value = args.get(key)
-        if value is None:
+        if key not in args:
             if action == "diag.journal" and key == "lines":
                 continue
             return "missing argument " + key

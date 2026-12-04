@@ -1,11 +1,17 @@
 import json
-import os
+import urllib.error
+import urllib.parse
 import urllib.request
 
 from . import notify, paths, store
 
 TIMEOUT_SECONDS = 10
 LIST_LIMIT = 200
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "Cresset redirect refused", headers, fp)
 
 
 def read_settings():
@@ -15,7 +21,7 @@ def read_settings():
         token_path = settings["secret_command"][1]
         with open(token_path, "r", encoding="utf-8") as handle:
             return settings["url"].rstrip("/"), handle.read().strip()
-    except (OSError, KeyError, IndexError, ValueError):
+    except (OSError, KeyError, IndexError, ValueError, AttributeError, TypeError):
         return None
 
 
@@ -24,13 +30,25 @@ def fetch_decisions():
     if settings is None:
         return None
     url, token = settings
-    request = urllib.request.Request(
-        url + "/v1/decisions?limit=" + str(LIST_LIMIT),
-        headers={"Authorization": "Bearer " + token, "Accept": "application/json", "User-Agent": "hearth-device/1"},
-    )
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        parts = urllib.parse.urlsplit(url)
+        if not parts.hostname or parts.username is not None or parts.query or parts.fragment:
+            return None
+        if parts.scheme == "https":
+            opener = urllib.request.build_opener(NoRedirect())
+        elif parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1"):
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        else:
+            return None
+        request = urllib.request.Request(
+            url + "/v1/decisions?limit=" + str(LIST_LIMIT),
+            headers={"Authorization": "Bearer " + token, "Accept": "application/json", "User-Agent": "hearth-device/1"},
+        )
+        with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
             return json.load(response).get("decisions", [])
+    except urllib.error.HTTPError as error:
+        error.close()
+        return None
     except (OSError, ValueError):
         return None
 
@@ -40,6 +58,7 @@ def reference(device, request_id):
 
 
 def poll(engine, fetch=fetch_decisions, drain=True):
+    engine.expire(engine.clock())
     if drain and notify.configured():
         notify.call(["drain", "--sender", engine.sender])
     waiting = store.pending()

@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime, timezone
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 VERSION = "1.0.0"
 MODES = ("direct", "both", "cresset")
@@ -215,7 +215,7 @@ def http_post(base_url, path, token, payload, timeout):
         base_url.rstrip("/") + path, data=json.dumps(payload).encode("utf-8"), method="POST",
         headers={"Authorization": "Bearer " + token, "Content-Type": "application/json", "User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _open_cresset(request, timeout) as response:
             raw = response.read()
             status = response.status
     except urllib.error.HTTPError as error:
@@ -236,7 +236,7 @@ def http_put_file(base_url, path, token, data, timeout):
         base_url.rstrip("/") + path, data=data, method="PUT",
         headers={"Authorization": "Bearer " + token, "Content-Type": "application/octet-stream", "User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _open_cresset(request, timeout) as response:
             raw = response.read()
             status = response.status
     except urllib.error.HTTPError as error:
@@ -368,7 +368,20 @@ def _save_remote_entry(path, name, entry, deadline):
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+        raise urllib.error.HTTPError(req.full_url, code, "Cresset redirect refused", headers, fp)
+
+
+def _open_cresset(request, timeout):
+    parts = urlsplit(request.full_url)
+    if not parts.hostname or parts.username is not None:
+        raise ValueError("invalid Cresset URL")
+    if parts.scheme == "https":
+        opener = urllib.request.build_opener(_NoRedirect())
+    elif parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1"):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    else:
+        raise ValueError("Cresset requires HTTPS")
+    return opener.open(request, timeout=timeout)
 
 
 def _resolve_mode(sender, token=None, refresh=False):
@@ -437,7 +450,7 @@ def _resolve_mode(sender, token=None, refresh=False):
                     return
                 url = sender["url"].rstrip("/") + "/v1/sender-config?" + urlencode({"sender": sender["name"]})
                 request = urllib.request.Request(url, headers={"Authorization": "Bearer " + token, "User-Agent": USER_AGENT})
-                with urllib.request.build_opener(_NoRedirect()).open(request, timeout=remaining) as response:
+                with _open_cresset(request, remaining) as response:
                     if response.status == 200:
                         answer = json.load(response)
             except Exception:

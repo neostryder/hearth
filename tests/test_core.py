@@ -1,13 +1,18 @@
+import copy
+import hashlib
+import multiprocessing
 import os
 import shutil
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import sandbox  # noqa: E402
 
 TEMP = sandbox.TEMP
 
-from hearth import core, paths, policy, store  # noqa: E402
+from hearth import actions, core, paths, policy, store  # noqa: E402
 
 NOON = 1767614400
 ROOT_UID = 0
@@ -24,7 +29,7 @@ class FakeNotifier:
         return {"exit": 0, "out": "{}"}
 
     def send(self, sender, title, description, severity="info", fingerprint=None):
-        self.sent.append((title, severity, fingerprint))
+        self.sent.append((title, severity, fingerprint, description))
         return {"exit": 0, "out": "{}"}
 
 
@@ -54,16 +59,35 @@ class CoreTests(unittest.TestCase):
         self.now = NOON
         self.engine = core.Core(
             {"device": "test-box", "primary_user": "nobody"},
-            policy.DEFAULT_POLICY,
+            copy.deepcopy(policy.DEFAULT_POLICY),
             notifier=self.notifier,
             launch=self.launched.append,
             clock=lambda: self.now,
             run=self.runner,
             busy=lambda: False,
+            operator_uid=USER_UID,
         )
 
     def ask(self, operation, uid=USER_UID, **fields):
         return self.engine.handle(dict(op=operation, **fields), uid)
+
+    def test_only_root_and_the_operator_can_use_protected_operations(self):
+        for operation in ("request", "approve", "deny", "status", "pending", "pause", "resume", "log"):
+            with self.subTest(operation=operation):
+                self.assertEqual(self.ask(operation, uid=1001), {"ok": False, "error": "not allowed"})
+        self.assertTrue(self.ask("pending")["ok"])
+        self.assertTrue(self.ask("pending", uid=ROOT_UID)["ok"])
+
+    def test_operator_lookup_and_unknown_user(self):
+        config = {"primary_user": "example"}
+        with patch.object(core.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=USER_UID)) as lookup:
+            engine = core.Core(config, policy.DEFAULT_POLICY)
+        lookup.assert_called_once_with("example")
+        self.assertTrue(engine.handle({"op": "pending"}, USER_UID)["ok"])
+        with patch.object(core.pwd, "getpwnam", side_effect=KeyError):
+            engine = core.Core(config, policy.DEFAULT_POLICY)
+        self.assertEqual(engine.handle({"op": "pending"}, USER_UID), {"ok": False, "error": "not allowed"})
+        self.assertTrue(engine.handle({"op": "pending"}, ROOT_UID)["ok"])
 
     def test_auto_action_launches_and_notifies_after_running(self):
         reply = self.ask("request", action="diag.disk")
@@ -105,6 +129,68 @@ class CoreTests(unittest.TestCase):
         self.assertFalse(self.ask("approve", id=reply["id"])["ok"])
         self.assertEqual(len(self.launched), 1)
 
+    def test_concurrent_approvals_launch_once(self):
+        reply = self.ask("request", action="install.flatpak", args={"app": "com.example.Thing"})
+        request_id = reply["id"]
+        ctx = multiprocessing.get_context("fork")
+        ready = ctx.Barrier(2)
+        results = ctx.Queue()
+        self.engine.launch = lambda launched: results.put(("launch", launched))
+
+        def approve(operation, uid):
+            ready.wait(timeout=5)
+            results.put(("reply", self.ask(operation, uid=uid, id=request_id)["ok"]))
+
+        workers = [ctx.Process(target=approve, args=(operation, uid))
+                   for operation, uid in (("approve", USER_UID), ("grant", ROOT_UID))]
+        try:
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(timeout=5)
+                self.assertEqual(worker.exitcode, 0)
+            self.assertCountEqual([results.get(timeout=5) for _ in range(3)],
+                                  [("reply", True), ("reply", False), ("launch", request_id)])
+        finally:
+            for worker in workers:
+                if worker.is_alive():
+                    worker.terminate()
+                    worker.join()
+            results.close()
+
+    def test_notification_save_preserves_a_newer_state(self):
+        def approve_during_notification(sender, title, description, ref):
+            request_id = ref.rsplit(":", 1)[1]
+            self.assertTrue(self.ask("grant", uid=ROOT_UID, id=request_id)["ok"])
+            self.engine.run_request(request_id)
+            return {"exit": 0}
+
+        self.notifier.ask = approve_during_notification
+        reply = self.ask("request", action="run", args={"command": "id"})
+        item = store.load(reply["id"])
+        self.assertEqual(item["state"], "done")
+        self.assertTrue(item["notified"])
+        self.assertTrue(item["result"]["ok"])
+
+    def test_approval_description_shows_the_action_arguments_and_labeled_reason(self):
+        self.ask("request", action="install.package", args={"name": "example"}, reason="first\nsecond")
+        detail = self.notifier.asked[-1][1]
+        self.assertIn('install.package {"name": "example"}', detail)
+        self.assertTrue(detail.endswith("\nRequester says (untrusted): first second"))
+
+    def test_run_description_shows_the_full_command_or_a_digest(self):
+        full = "echo " + "x" * 980
+        self.ask("request", action="run", args={"command": full})
+        self.assertIn(full, self.notifier.asked[-1][1])
+        long = "echo " + "x" * 1200 + " end"
+        self.ask("request", action="run", args={"command": long}, reason="r" * 250)
+        detail = self.notifier.asked[-1][1]
+        self.assertIn(long[:600] + "\n", detail)
+        self.assertIn(str(len(long)) + " characters", detail)
+        self.assertIn(hashlib.sha256(long.encode("utf-8")).hexdigest()[:12], detail)
+        self.assertTrue(detail.endswith("\nRequester says (untrusted): " + "r" * 200))
+        self.assertLessEqual(len(detail), 1000)
+
     def test_deny_ends_the_request(self):
         reply = self.ask("request", action="install.flatpak", args={"app": "com.example.Thing"})
         self.assertEqual(self.ask("deny", id=reply["id"])["state"], "denied")
@@ -140,6 +226,59 @@ class CoreTests(unittest.TestCase):
         self.engine.run_request(reply["id"])
         self.assertEqual(store.load(reply["id"])["state"], "failed")
 
+    def test_worker_rejects_an_already_approved_request_while_paused(self):
+        reply = self.ask("request", action="diag.disk")
+        self.ask("pause")
+        self.assertEqual(self.engine.run_request(reply["id"])["state"], "failed")
+        self.assertEqual(self.runner.calls, [])
+        self.assertIn("remote help was paused", store.tail(paths.ACTIVITY_LOG, 1)[0])
+
+    def test_worker_rechecks_current_argument_rules(self):
+        reply = self.ask("request", action="diag.journal", args={"lines": "500"})
+        with patch.dict(policy.ARG_RULES, {"diag.journal": {"lines": r"[0-9]{1,2}"}}):
+            self.assertEqual(self.engine.run_request(reply["id"])["state"], "failed")
+        self.assertEqual(self.runner.calls, [])
+
+    def test_worker_rechecks_policy_approval_and_self_approval(self):
+        auto = self.ask("request", action="diag.disk")
+        manual = self.ask("request", action="install.package", args={"name": "example"})
+        self.ask("approve", id=manual["id"])
+        self.engine.policy["auto_actions"].remove("diag.disk")
+        self.engine.policy["never_self_approve"].append("install.package")
+        for reply in (auto, manual):
+            self.assertEqual(self.engine.run_request(reply["id"])["state"], "failed")
+        self.assertEqual(self.runner.calls, [])
+
+    def test_worker_only_runs_an_approved_request_once(self):
+        reply = self.ask("request", action="install.package", args={"name": "example"})
+        self.assertIsNone(self.engine.run_request(reply["id"]))
+        self.ask("approve", id=reply["id"])
+
+        def run(argv, **kwargs):
+            self.assertIsNone(self.engine.run_request(reply["id"]))
+            return self.runner(argv, **kwargs)
+
+        self.engine.run = run
+        with patch.object(actions, "package_manager", return_value="apt-get"):
+            self.assertEqual(self.engine.run_request(reply["id"])["state"], "done")
+        self.assertIsNone(self.engine.run_request(reply["id"]))
+        self.assertEqual(len(self.runner.calls), 1)
+
+    def test_result_redaction_precedes_the_cap_and_notices_contain_only_metadata(self):
+        sensitive = ("token dummy", "SECRET dummy", "Password dummy", "key=example",
+                     "Bearer dummy", "0123456789abcdef" * 2, "Ab+/9" * 10,
+                     "token " + "unmarked " * actions.OUTPUT_LIMIT)
+        stdout = "\n".join(sensitive + ("ordinary diagnostic",))
+        self.engine.run = lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=stdout, stderr="stderr line")
+        reply = self.ask("request", action="diag.disk")
+        self.engine.run_request(reply["id"])
+        result = self.ask("status", id=reply["id"])["result"]
+        self.assertEqual(result["output"].splitlines(), ["[redacted]"] * len(sensitive)
+                         + ["ordinary diagnostic", "stderr line"])
+        self.assertEqual(store.load(reply["id"])["result"], result)
+        self.assertEqual(self.notifier.sent[-1][3], "diag.disk | exit 0 | 10 output lines")
+        self.assertEqual(len(actions.redact_output("line\n" * actions.OUTPUT_LIMIT)), actions.OUTPUT_LIMIT)
+
     def test_restart_is_put_off_when_busy(self):
         self.engine.busy = lambda: True
         self.now = NOON
@@ -170,7 +309,8 @@ class RestartWindowTests(unittest.TestCase):
         three = time.mktime(time.struct_time((2026, 12, 4, 3, 0, 0, 0, 0, -1)))
         launched = []
         engine = core.Core({"device": "t"}, policy.DEFAULT_POLICY, notifier=FakeNotifier(),
-                           launch=launched.append, clock=lambda: three, run=FakeRun(), busy=lambda: False)
+                           launch=launched.append, clock=lambda: three, run=FakeRun(), busy=lambda: False,
+                           operator_uid=USER_UID)
         reply = engine.handle({"op": "request", "action": "system.restart"}, USER_UID)
         self.assertEqual(reply["state"], "approved")
         self.assertEqual(launched, [reply["id"]])
