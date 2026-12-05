@@ -254,7 +254,7 @@ if [ "$install_hermes" -eq 1 ]; then
     say "installing Hermes for $primary_user with the upstream installer"
     flags="--non-interactive"
     [ "$include_desktop" -eq 1 ] && flags="$flags --include-desktop"
-    runuser -u "$primary_user" -- bash -c "curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- $flags"
+    runuser -u "$primary_user" -- bash -c "cd \"\$HOME\" && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- $flags"
 fi
 
 /usr/local/bin/hearth ping
