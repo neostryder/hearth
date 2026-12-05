@@ -172,7 +172,9 @@ if [ -n "$cresset_url" ] && [ -n "$cresset_token_file" ]; then
         cresset_token_saved=1
     fi
     cresset_changed=1
-    install -m 600 "$cresset_token_file" "$etc/cresset-token"
+    if ! [ "$cresset_token_file" -ef "$etc/cresset-token" ]; then
+        install -m 600 "$cresset_token_file" "$etc/cresset-token"
+    fi
     python3 - "$etc/cresset.json" "$cresset_url" "$etc/cresset-token" <<'EOF'
 import json, sys
 path, url, token_path = sys.argv[1:4]

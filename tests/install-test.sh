@@ -69,4 +69,9 @@ grep -q '"device": "testbox"' "$work/root/etc/hearth/config.json" || { echo "rer
 [ ! -e "$lib/previous-tree" ]
 [ ! -e "$lib.old" ]
 echo "rerun keeps config"
+
+tok_before=$(cat "$etc/cresset-token")
+bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)"     --cresset-url https://old.example --cresset-token-file "$etc/cresset-token" >/dev/null
+[ "$(cat "$etc/cresset-token")" = "$tok_before" ] || { echo "token changed when its own file was passed"; exit 1; }
+echo "rerun accepts the installed token file"
 echo "INSTALL TEST OK"
