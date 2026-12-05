@@ -19,6 +19,13 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(policy.evaluate(BASE, "diag.games", {}, NOON).kind, "auto")
         self.assertIsNone(policy.validate_args("diag.games", {}))
 
+    def test_message_to_aaron_runs_without_asking_and_needs_text(self):
+        self.assertEqual(policy.evaluate(BASE, "notify.aaron", {"message": "x"}, NOON).kind, "auto")
+        self.assertIsNone(policy.validate_args("notify.aaron", {"message": "The game will not start"}))
+        self.assertIsNotNone(policy.validate_args("notify.aaron", {}))
+        self.assertIsNotNone(policy.validate_args("notify.aaron", {"message": ""}))
+        self.assertIsNotNone(policy.validate_args("notify.aaron", {"message": "x" * 501}))
+
     def test_vetted_install_runs_without_asking(self):
         decision = policy.evaluate(BASE, "install.flatpak", {"app": "org.mozilla.firefox"}, NOON)
         self.assertEqual(decision.kind, "auto")

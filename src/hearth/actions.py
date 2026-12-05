@@ -1,7 +1,10 @@
+import os
 import pwd
 import re
 import shutil
 import subprocess
+
+from . import paths
 
 OUTPUT_LIMIT = 4000
 SECRET_LINE = re.compile(r"token|secret|password|key\s*=|bearer|[a-z0-9+/_-]{32,}", re.I)
@@ -46,6 +49,14 @@ def steps_for(action, args, config):
         return [["cat", "/etc/os-release"], ["uname", "-r"]]
     if action == "diag.games":
         return [["sh", "-c", GAMES_REPORT]]
+    if action == "notify.aaron":
+        device = config.get("device", "this computer")
+        return [["env", "CRESSET_CONFIG=" + paths.CRESSET_CONFIG, "python3",
+                 os.path.join(paths.LIB, "cresset_notify.py"), "send",
+                 "--sender", config.get("sender", "hearth"),
+                 "--title", "Help wanted on " + device,
+                 "--description", args["message"], "--severity", "warning",
+                 "--component", "hearth", "--class", "help-wanted"]]
     if action == "update.os":
         manager = package_manager()
         if manager == "rpm-ostree":

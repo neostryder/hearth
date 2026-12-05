@@ -29,6 +29,7 @@ A program asks for an action by name through `hearth`. Hearth accepts only these
 - Diagnostics: `diag.disk`, `diag.uptime`, `diag.journal`, `diag.network`, `diag.services`, `diag.updates`, `diag.os`, `diag.games`
 - Updates: `update.os`, `update.flatpak`, `update.hermes`
 - Installs: `install.flatpak`, `install.package`
+- Messages: `notify.aaron`, which sends the administrator a short note through Cresset
 - `system.restart`
 - `run`, a custom shell command
 
@@ -46,7 +47,7 @@ When a request finishes, the completion notice carries the action, the exit stat
 
 The approval timer also sends a transactional heartbeat to Cresset once a day. If the timer cannot reach Cresset for 30 minutes while requests wait, it sends one warning notice, and it sends one more notice when Cresset answers again.
 
-The skill in hermes-skill/hearth tells Hermes to ask Hearth instead of using sudo and never to approve its own requests.
+The skill in hermes-skill/hearth tells Hermes to ask Hearth instead of using sudo, never to approve its own requests, how to work a problem, and how to message the administrator with `notify.aaron`. The skill in hermes-skill/linux-gaming covers Steam, Proton, and NVIDIA troubleshooting on an immutable gaming system. The installer copies every folder under hermes-skill/ into the person's Hermes skills.
 
 ## Policy
 

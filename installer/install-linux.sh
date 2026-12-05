@@ -246,10 +246,13 @@ EOF
     fi
 fi
 
-skills="$(getent passwd "$primary_user" | cut -d: -f6)/.hermes/skills/devops/hearth"
-say "adding the Hermes skill"
-runuser -u "$primary_user" -- mkdir -p "$skills"
-install -m 644 -o "$primary_user" -g "$(id -gn "$primary_user")" "$payload/hermes-skill/hearth/SKILL.md" "$skills/SKILL.md"
+skills_root="$(getent passwd "$primary_user" | cut -d: -f6)/.hermes/skills/devops"
+say "adding the Hermes skills"
+for skill_dir in "$payload"/hermes-skill/*/; do
+    skill_name=$(basename "$skill_dir")
+    runuser -u "$primary_user" -- mkdir -p "$skills_root/$skill_name"
+    install -m 644 -o "$primary_user" -g "$(id -gn "$primary_user")" "$skill_dir/SKILL.md" "$skills_root/$skill_name/SKILL.md"
+done
 
 if [ "$install_hermes" -eq 1 ]; then
     say "installing Hermes for $primary_user with the upstream installer"

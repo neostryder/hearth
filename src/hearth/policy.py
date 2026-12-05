@@ -14,6 +14,7 @@ DEFAULT_POLICY = {
         "diag.updates",
         "diag.os",
         "diag.games",
+        "notify.aaron",
         "update.os",
         "update.flatpak",
         "update.hermes",
@@ -42,6 +43,7 @@ DEFAULT_POLICY = {
 
 ARG_RULES = {
     "diag.journal": {"lines": r"[0-9]{1,3}"},
+    "notify.aaron": {"message": r"[^\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]{1,500}"},
     "install.flatpak": {"app": r"[A-Za-z0-9][A-Za-z0-9_.-]{2,119}"},
     "install.package": {"name": r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,79}"},
     "run": {"command": r"[^\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]{1,2000}"},
@@ -56,6 +58,7 @@ KNOWN_ACTIONS = {
     "diag.updates",
     "diag.os",
     "diag.games",
+    "notify.aaron",
     "update.os",
     "update.flatpak",
     "update.hermes",

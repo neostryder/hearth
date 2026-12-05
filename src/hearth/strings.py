@@ -7,6 +7,7 @@ WHAT = {
     "diag.updates": "check for waiting updates",
     "diag.os": "read the system version",
     "diag.games": "check whether a game is running and AI is paused",
+    "notify.aaron": "send Aaron a message",
     "update.os": "download system updates",
     "update.flatpak": "update apps",
     "update.hermes": "update Hermes",
