@@ -21,7 +21,7 @@ Use it when the person needs something that requires administrator rights: updat
 
 Run `hearth request ACTION --via hermes --reason "why the person needs this" --wait 600`.
 
-Actions: `diag.disk`, `diag.uptime`, `diag.journal` (with `--arg lines=100`), `diag.network`, `diag.services`, `diag.updates`, `diag.os`, `update.os`, `update.flatpak`, `update.hermes`, `install.flatpak` (with `--arg app=ID`), `install.package` (with `--arg name=NAME`), `system.restart`, and `run` (with `--arg command=...`, which only Aaron can approve).
+Actions: `diag.disk`, `diag.uptime`, `diag.journal` (with `--arg lines=100`), `diag.network`, `diag.services`, `diag.updates`, `diag.os`, `diag.games` (says whether a game is running, whether local AI is paused for it, and lists recent GPU error reports), `update.os`, `update.flatpak`, `update.hermes`, `install.flatpak` (with `--arg app=ID`), `install.package` (with `--arg name=NAME`), `system.restart`, and `run` (with `--arg command=...`, which only Aaron can approve).
 
 Some requests run at once. Others wait for Aaron or the person to approve. Tell the person plainly what you asked for and what happened. If the answer is `pending`, say it is waiting for approval and check again with `hearth status ID`.
 

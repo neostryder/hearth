@@ -15,6 +15,10 @@ class EvaluateTests(unittest.TestCase):
     def test_diagnostics_run_without_asking(self):
         self.assertEqual(policy.evaluate(BASE, "diag.disk", {}, NOON).kind, "auto")
 
+    def test_game_status_check_runs_without_asking(self):
+        self.assertEqual(policy.evaluate(BASE, "diag.games", {}, NOON).kind, "auto")
+        self.assertIsNone(policy.validate_args("diag.games", {}))
+
     def test_vetted_install_runs_without_asking(self):
         decision = policy.evaluate(BASE, "install.flatpak", {"app": "org.mozilla.firefox"}, NOON)
         self.assertEqual(decision.kind, "auto")

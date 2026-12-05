@@ -247,6 +247,14 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.runner.calls, [])
         self.assertIn("remote help was paused", store.tail(paths.ACTIVITY_LOG, 1)[0])
 
+    def test_game_status_check_reads_the_status_file(self):
+        reply = self.ask("request", action="diag.games")
+        item = self.engine.run_request(reply["id"])
+        self.assertEqual(item["state"], "done")
+        argv = self.runner.calls[0]
+        self.assertEqual(argv[:2], ["sh", "-c"])
+        self.assertIn("/run/game-gate/status.json", argv[2])
+
     def test_worker_finishes_the_started_step_and_skips_later_steps_while_paused(self):
         reply = self.ask("request", action="diag.os")
 

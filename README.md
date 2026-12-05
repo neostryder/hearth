@@ -26,7 +26,7 @@ The hearth package, hearthd.py, and authkeys.py are in src/. The installer scrip
 
 A program asks for an action by name through `hearth`. Hearth accepts only these actions:
 
-- Diagnostics: `diag.disk`, `diag.uptime`, `diag.journal`, `diag.network`, `diag.services`, `diag.updates`, `diag.os`
+- Diagnostics: `diag.disk`, `diag.uptime`, `diag.journal`, `diag.network`, `diag.services`, `diag.updates`, `diag.os`, `diag.games`
 - Updates: `update.os`, `update.flatpak`, `update.hermes`
 - Installs: `install.flatpak`, `install.package`
 - `system.restart`

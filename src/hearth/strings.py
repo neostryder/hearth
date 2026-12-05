@@ -6,6 +6,7 @@ WHAT = {
     "diag.services": "check for failed background services",
     "diag.updates": "check for waiting updates",
     "diag.os": "read the system version",
+    "diag.games": "check whether a game is running and AI is paused",
     "update.os": "download system updates",
     "update.flatpak": "update apps",
     "update.hermes": "update Hermes",

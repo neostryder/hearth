@@ -7,6 +7,10 @@ OUTPUT_LIMIT = 4000
 SECRET_LINE = re.compile(r"token|secret|password|key\s*=|bearer|[a-z0-9+/_-]{32,}", re.I)
 BUSY_PROCESSES = ("gamescope", "reaper", "zoom")
 PAUSED_REASON = "remote help was paused"
+GAMES_REPORT = (
+    "cat /run/game-gate/status.json 2>/dev/null || echo 'No game helper is installed on this computer.'; "
+    "ls -t /var/log/game-crash-reports 2>/dev/null | head -5"
+)
 
 
 def package_manager():
@@ -40,6 +44,8 @@ def steps_for(action, args, config):
         return found
     if action == "diag.os":
         return [["cat", "/etc/os-release"], ["uname", "-r"]]
+    if action == "diag.games":
+        return [["sh", "-c", GAMES_REPORT]]
     if action == "update.os":
         manager = package_manager()
         if manager == "rpm-ostree":
