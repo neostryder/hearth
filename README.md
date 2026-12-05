@@ -5,10 +5,10 @@ Hearth lets a family member's Hermes assistant and the family's technical helper
 Run the Linux installer as root:
 
 ```
-sudo ./installer/install-linux.sh --user NAME [--device NAME] [--cresset-url URL --cresset-token-file FILE] [--ssh-admin-key FILE] [--enable-nightly] [--hermes [--desktop]]
+sudo ./installer/install-linux.sh --user NAME [--device NAME] [--cresset-url URL --cresset-token-file FILE] [--ssh-admin-key FILE] [--enable-nightly] [--hermes]
 ```
 
-The installer creates the `hearth` group and adds the primary user to it. With `--hermes`, it also runs Hermes's own upstream installer for that user. For a test install, `--prefix DIR` puts everything in a folder and leaves the system services alone.
+The installer creates the `hearth` group and adds the primary user to it. With `--hermes`, it also runs Hermes's own upstream installer for that user, then queues a Hermes Desktop build that runs at the lowest priority and starts only when no Steam game is running. For a test install, `--prefix DIR` puts everything in a folder and leaves the system services alone.
 
 The installer stages the new files and checks that they import before it swaps them in. It keeps the previous copy as hearth.old and restores that copy if a later step fails.
 

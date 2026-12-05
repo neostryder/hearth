@@ -7,7 +7,6 @@ prefix=""
 device=$(hostname -s 2>/dev/null || echo device)
 primary_user=""
 install_hermes=0
-include_desktop=0
 enable_nightly=0
 admin_key=""
 cresset_url=""
@@ -23,8 +22,8 @@ usage: install-linux.sh [options]
   --cresset-token-file F   file holding this device's Cresset send token
   --ssh-admin-key FILE     public key that may sign in as hearth-admin
   --enable-nightly         turn on the nightly maintenance timer
-  --hermes                 install Hermes for that person with the upstream installer
-  --desktop                with --hermes, build Hermes Desktop too
+  --hermes                 install Hermes for that person with the upstream installer,
+                           then build Hermes Desktop at low priority once no game is running
   --prefix DIR             install under DIR without touching services (testing)
 EOF
 }
@@ -39,7 +38,7 @@ while [ $# -gt 0 ]; do
         --ssh-admin-key) admin_key="$2"; shift 2 ;;
         --enable-nightly) enable_nightly=1; shift ;;
         --hermes) install_hermes=1; shift ;;
-        --desktop) include_desktop=1; shift ;;
+        --desktop) shift ;;  # accepted for older scripts: the desktop app is always built with --hermes
         --prefix) prefix="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -254,9 +253,21 @@ install -m 644 -o "$primary_user" -g "$(id -gn "$primary_user")" "$payload/herme
 
 if [ "$install_hermes" -eq 1 ]; then
     say "installing Hermes for $primary_user with the upstream installer"
-    flags="--non-interactive"
-    [ "$include_desktop" -eq 1 ] && flags="$flags --include-desktop"
-    runuser -u "$primary_user" -- bash -c "cd \"\$HOME\" && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- $flags"
+    runuser -u "$primary_user" -- bash -c "cd \"\$HOME\" && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- --non-interactive"
+    # Hermes Desktop is part of every install. Its build is heavy, so it runs after the install at the
+    # lowest CPU and disk priority and waits until no Steam game is running. Progress: ~/.hermes/logs/desktop-build.log
+    if [ -z "$prefix" ] && command -v systemd-run >/dev/null; then
+        say "queuing the Hermes Desktop build (low priority, waits for any game to finish)"
+        unit=hearth-hermes-desktop-build
+        systemctl reset-failed "$unit.service" 2>/dev/null || true
+        if systemctl is-active --quiet "$unit.service"; then
+            say "a Hermes Desktop build is already queued"
+        else
+            systemd-run --unit="$unit" --uid="$primary_user" --nice=19 -p CPUWeight=10 -p IOSchedulingClass=idle                 -p TimeoutStartSec=infinity --description="Build Hermes Desktop once no game is running"                 bash -lc 'until ! pgrep -f "reaper SteamLaunch [A]ppId=" >/dev/null; do sleep 300; done; cd "$HOME"; mkdir -p .hermes/logs; echo "start $(date)" >> .hermes/logs/desktop-build.log; hermes desktop --build-only >> .hermes/logs/desktop-build.log 2>&1; echo "exit $? $(date)" >> .hermes/logs/desktop-build.log' >/dev/null
+        fi
+    else
+        say "skipping the Hermes Desktop build (no systemd here); run: hermes desktop --build-only"
+    fi
 fi
 
 /usr/local/bin/hearth ping
