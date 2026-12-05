@@ -74,4 +74,16 @@ tok_before=$(cat "$etc/cresset-token")
 bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)"     --cresset-url https://old.example --cresset-token-file "$etc/cresset-token" >/dev/null
 [ "$(cat "$etc/cresset-token")" = "$tok_before" ] || { echo "token changed when its own file was passed"; exit 1; }
 echo "rerun accepts the installed token file"
+printf 'test-warp-secret-value
+' > "$work/warp-secret"
+out=$(bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)"     --warp-org testteam --warp-client-id test.access --warp-secret-file "$work/warp-secret" 2>&1)
+mdm="$work/root/var/lib/cloudflare-warp/mdm.xml"
+grep -q '<key>organization</key><string>testteam</string>' "$mdm" || { echo "WARP enrollment missing"; exit 1; }
+grep -q 'test-warp-secret-value' "$mdm" || { echo "WARP secret missing from the enrollment file"; exit 1; }
+[ "$(stat -c %a "$mdm")" = "600" ] || { echo "WARP enrollment file is not private"; exit 1; }
+case "$out" in *test-warp-secret-value*) echo "the installer printed the WARP secret"; exit 1 ;; esac
+if bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" --warp-org testteam >/dev/null 2>&1; then
+    echo "a partial WARP enrollment was accepted"; exit 1
+fi
+echo "WARP enrollment file is private and the secret is not printed"
 echo "INSTALL TEST OK"

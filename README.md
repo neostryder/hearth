@@ -5,17 +5,17 @@ Hearth lets a family member's Hermes assistant and the family's technical helper
 Run the Linux installer as root:
 
 ```
-sudo ./installer/install-linux.sh --user NAME [--device NAME] [--cresset-url URL --cresset-token-file FILE] [--ssh-admin-key FILE] [--enable-nightly] [--hermes]
+sudo ./installer/install-linux.sh --user NAME [--device NAME] [--cresset-url URL --cresset-token-file FILE] [--ssh-admin-key FILE] [--enable-nightly] [--minimax-key-file FILE] [--warp-org NAME --warp-client-id ID --warp-secret-file FILE] [--no-hermes] [--no-warp]
 ```
 
-The installer creates the `hearth` group and adds the primary user to it. With `--hermes`, it also runs Hermes's own upstream installer for that user, then queues a Hermes Desktop build that runs at the lowest priority and starts only when no Steam game is running. For a test install, `--prefix DIR` puts everything in a folder and leaves the system services alone.
+The installer creates the `hearth` group and adds the primary user to it. Every install also installs Cloudflare WARP and runs Hermes's own upstream installer for that user, then queues a Hermes Desktop build that runs at the lowest priority and starts only when no Steam game is running; `--no-warp` and `--no-hermes` skip them. `--warp-org`, `--warp-client-id`, and `--warp-secret-file` enroll WARP into a Zero Trust team without a login, and `--minimax-key-file` makes MiniMax-M3.1-Flash the default Hermes model. Secret files are read once and never printed. For a test install, `--prefix DIR` puts everything in a folder and leaves the system services alone.
 
 The installer stages the new files and checks that they import before it swaps them in. It keeps the previous copy as hearth.old and restores that copy if a later step fails.
 
 To enroll one Linux computer from the owner's computer, run the enrollment script:
 
 ```
-python tools/hearth-enroll.py HOST --user NAME --cresset-url URL [--device NAME] [--admin-token-command CMD] [--ssh-admin-key FILE] [--hermes] [--plan]
+python tools/hearth-enroll.py HOST --user NAME --cresset-url URL [--device NAME] [--admin-token-command CMD] [--ssh-admin-key FILE] [--minimax-key-command CMD] [--warp-org NAME --warp-client-id ID --warp-secret-command CMD] [--plan]
 ```
 
 The script mints a send-scope, owner-only Cresset source named hearth-DEVICE and writes its token to the device over SSH without printing it. It then copies Hearth to the device, runs the installer with sudo, and runs `hearth doctor`. Last, it deletes the token copy and the payload. The Cresset admin token comes from CRESSET_ADMIN_TOKEN or from the command given with `--admin-token-command`. With `--plan`, the script lists its steps and changes nothing. The device needs SSH key login and passwordless sudo.

@@ -39,6 +39,14 @@ def admin_token(command):
     return token
 
 
+def secret_from(command, label):
+    result = subprocess.run(shlex.split(command), capture_output=True, text=True)
+    value = result.stdout.strip()
+    if result.returncode != 0 or not value:
+        fail("the " + label + " command failed or printed nothing")
+    return value
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise urllib.error.HTTPError(req.full_url, code, "Cresset redirect refused", headers, fp)
@@ -96,7 +104,13 @@ def main():
     parser.add_argument("--cresset-url", default=os.environ.get("HEARTH_CRESSET_URL", ""), help="Cresset base URL")
     parser.add_argument("--admin-token-command", help="command that prints the Cresset admin token")
     parser.add_argument("--ssh-admin-key", help="public key file to allow for the optional hearth-admin account")
-    parser.add_argument("--hermes", action="store_true", help="also install Hermes for the user")
+    parser.add_argument("--hermes", action="store_true", help="install Hermes for the user (the default)")
+    parser.add_argument("--no-hermes", action="store_true", help="skip the Hermes install")
+    parser.add_argument("--minimax-key-command", help="command that prints the MiniMax API key for Hermes")
+    parser.add_argument("--warp-org", help="Cloudflare Zero Trust team name for WARP")
+    parser.add_argument("--warp-client-id", help="Access service token client id for WARP enrollment")
+    parser.add_argument("--warp-secret-command", help="command that prints that service token's client secret")
+    parser.add_argument("--no-warp", action="store_true", help="skip the WARP install")
     parser.add_argument("--plan", action="store_true", help="show the steps and change nothing")
     options = parser.parse_args()
 
@@ -116,6 +130,15 @@ def main():
     if options.plan:
         print("\n".join("- " + step for step in steps))
         return 0
+
+    warp_given = [options.warp_org, options.warp_client_id, options.warp_secret_command]
+    if any(warp_given) and not all(warp_given):
+        fail("--warp-org, --warp-client-id, and --warp-secret-command go together")
+    secrets = {}
+    if options.minimax_key_command:
+        secrets["minimax-key"] = secret_from(options.minimax_key_command, "MiniMax key")
+    if options.warp_secret_command:
+        secrets["warp-secret"] = secret_from(options.warp_secret_command, "WARP secret")
 
     key = None
     if options.ssh_admin_key:
@@ -156,8 +179,20 @@ def main():
             if checksum.stdout.partition(b" ")[0] != hashlib.sha256(key).hexdigest().encode("ascii"):
                 fail("the admin public key checksum did not match on " + options.host)
             flags += ["--ssh-admin-key", key_path]
-        if options.hermes:
-            flags.append("--hermes")
+        for name, value in secrets.items():
+            path = staging + "/" + name
+            put = ssh(options.host, "umask 077; cat > " + shlex.quote(path), value.encode("utf-8"))
+            if put.returncode != 0:
+                fail("could not place the " + name + " on " + options.host)
+            if name == "minimax-key":
+                flags += ["--minimax-key-file", path]
+            else:
+                flags += ["--warp-org", options.warp_org, "--warp-client-id", options.warp_client_id,
+                          "--warp-secret-file", path]
+        if options.no_hermes:
+            flags.append("--no-hermes")
+        if options.no_warp:
+            flags.append("--no-warp")
         install = ssh(options.host, "cd " + shlex.quote(payload_path) + " && sudo -n ./installer/install-linux.sh "
                       + shlex.join(flags))
         sys.stdout.write(install.stdout.decode("utf-8", "replace"))
