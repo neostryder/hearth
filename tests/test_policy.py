@@ -31,6 +31,16 @@ class EvaluateTests(unittest.TestCase):
         decision = policy.evaluate(BASE, "run", {"command": "id"}, NOON)
         self.assertEqual((decision.kind, decision.self_approvable), ("ask", False))
 
+    def test_owner_only_actions_override_each_automatic_branch(self):
+        settings = dict(BASE, auto_actions=BASE["auto_actions"] + ["run"],
+                        never_self_approve=BASE["never_self_approve"] + ["install.flatpak", "system.restart"])
+        for action, args in (("run", {"command": "id"}),
+                             ("install.flatpak", {"app": "org.mozilla.firefox"}),
+                             ("system.restart", {})):
+            with self.subTest(action=action):
+                decision = policy.evaluate(settings, action, args, THREE_AM)
+                self.assertEqual((decision.kind, decision.self_approvable), ("ask", False))
+
     def test_unknown_action_is_refused(self):
         self.assertEqual(policy.evaluate(BASE, "format.disk", {}, NOON).kind, "deny")
 

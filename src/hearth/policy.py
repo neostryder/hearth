@@ -119,12 +119,12 @@ def in_window(window, now_minutes):
 def evaluate(policy, action, args, now_minutes):
     if action not in KNOWN_ACTIONS:
         return Decision("deny", False, "unknown action")
+    if action in policy["never_self_approve"]:
+        return Decision("ask", False)
     if action in policy["auto_actions"]:
         return Decision("auto")
     if action == "install.flatpak" and args.get("app") in policy["vetted_installs"].get("flatpak", []):
         return Decision("auto")
     if action == "system.restart" and in_window(policy["restart_window"], now_minutes):
         return Decision("auto")
-    if action in policy["never_self_approve"]:
-        return Decision("ask", False)
     return Decision("ask", True)

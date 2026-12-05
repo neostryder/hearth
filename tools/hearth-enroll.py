@@ -4,6 +4,7 @@
 Run this on the owner's computer. The token goes from Cresset to the device over SSH and is never printed.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -11,10 +12,13 @@ import shlex
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,40}$")
+STAGING_PATTERN = re.compile(r"/tmp/hearth-enroll\.[A-Za-z0-9]{10}")
+PAYLOAD_PATHS = ("src", "installer", "hermes-skill", "vendor", "README.md", "LICENSE")
 
 
 def fail(message):
@@ -35,16 +39,34 @@ def admin_token(command):
     return token
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "Cresset redirect refused", headers, fp)
+
+
+def require_cresset_url(url):
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        parts = None
+    if (parts is None or parts.scheme != "https" or not parts.hostname
+            or parts.username is not None or parts.query or parts.fragment):
+        fail("pass --cresset-url with an https address, or set HEARTH_CRESSET_URL")
+
+
 def mint_source(url, admin, name):
+    require_cresset_url(url)
     body = json.dumps({"name": name, "scope": "send", "owner_only": True, "budget_per_day": 500}).encode("utf-8")
     request = urllib.request.Request(
         url.rstrip("/") + "/v1/sources", data=body, method="POST",
         headers={"Authorization": "Bearer " + admin, "Content-Type": "application/json",
                  "User-Agent": "hearth-enroll/1"})
     try:
-        with urllib.request.urlopen(request, timeout=20) as reply:
+        opener = urllib.request.build_opener(NoRedirect())
+        with opener.open(request, timeout=20) as reply:
             return json.loads(reply.read())["token"]
     except urllib.error.HTTPError as error:
+        error.close()
         if error.code == 409:
             fail("a Cresset source named " + name + " already exists; pick another --device or revoke it first")
         fail("Cresset refused the new source (HTTP " + str(error.code) + ")")
@@ -52,19 +74,17 @@ def mint_source(url, admin, name):
         fail("could not reach Cresset: " + str(problem))
 
 
-def ssh(host, remote_command, data=None):
-    return subprocess.run(["ssh", "-o", "BatchMode=yes", host, remote_command], input=data,
+def ssh(host, remote_command, data=None, *, stdin=None):
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", host, remote_command], input=data, stdin=stdin,
                           capture_output=True)
 
 
-def copy_payload(host):
-    pack = subprocess.Popen(["tar", "--exclude=.git", "--exclude=__pycache__", "-cf", "-", "."],
-                            cwd=ROOT, stdout=subprocess.PIPE)
-    unpack = subprocess.run(
-        ["ssh", "-o", "BatchMode=yes", host, "rm -rf ~/hearth-payload && mkdir ~/hearth-payload && tar -xf - -C ~/hearth-payload"],
-        stdin=pack.stdout, capture_output=True)
-    pack.stdout.close()
-    pack.wait()
+def copy_payload(host, destination):
+    files = [path for path in PAYLOAD_PATHS if os.path.exists(os.path.join(ROOT, path))]
+    directory = shlex.quote(destination)
+    with subprocess.Popen(["tar", "--exclude=.*", "--exclude=__pycache__", "-cf", "-"] + files,
+                          cwd=ROOT, stdout=subprocess.PIPE) as pack:
+        unpack = ssh(host, "mkdir " + directory + " && tar -xf - -C " + directory, stdin=pack.stdout)
     return pack.returncode == 0 and unpack.returncode == 0
 
 
@@ -85,46 +105,74 @@ def main():
         fail("the device name may use letters, digits, dot, dash, and underscore")
     if not NAME_PATTERN.match(options.user):
         fail("the user name is not valid")
-    if not options.cresset_url.startswith("https://"):
-        fail("pass --cresset-url with an https address, or set HEARTH_CRESSET_URL")
+    require_cresset_url(options.cresset_url)
     source = "hearth-" + device
     steps = [
         "mint the Cresset source " + source + " (send scope, owner only)",
         "copy Hearth to " + options.host,
         "install it for " + options.user + " as device " + device,
-        "run hearth doctor, then delete the token copy and the payload",
+        "run hearth doctor, then remove the private staging directory",
     ]
     if options.plan:
         print("\n".join("- " + step for step in steps))
         return 0
 
+    key = None
+    if options.ssh_admin_key:
+        try:
+            with open(options.ssh_admin_key, "rb") as handle:
+                key = handle.read()
+        except OSError as error:
+            fail("could not read the admin public key: " + str(error))
+
     token = mint_source(options.cresset_url, admin_token(options.admin_token_command), source)
     print("minted " + source)
-    write = ssh(options.host, "umask 077; cat > ~/hearth-cresset-token", token.encode("utf-8"))
-    if write.returncode != 0:
-        fail("could not place the token on " + options.host)
-    if not copy_payload(options.host):
-        fail("could not copy Hearth to " + options.host)
-    print("copied Hearth")
-    flags = "--user " + shlex.quote(options.user) + " --device " + shlex.quote(device) \
-        + " --cresset-url " + shlex.quote(options.cresset_url) \
-        + " --cresset-token-file ~/hearth-cresset-token --payload ~/hearth-payload"
-    if options.ssh_admin_key:
-        with open(options.ssh_admin_key, "rb") as handle:
-            key = handle.read()
-        ssh(options.host, "cat > ~/hearth-admin-key.pub", key)
-        flags += " --ssh-admin-key ~/hearth-admin-key.pub"
-    if options.hermes:
-        flags += " --hermes"
-    install = ssh(options.host, "cd ~/hearth-payload && sudo -n ./installer/install-linux.sh " + flags)
-    sys.stdout.write(install.stdout.decode("utf-8", "replace"))
-    if install.returncode != 0:
-        sys.stderr.write(install.stderr.decode("utf-8", "replace"))
-        fail("the installer failed; the token copy is still on the device, remove ~/hearth-cresset-token")
-    check = ssh(options.host, "sudo -n -u " + shlex.quote(options.user) + " /usr/local/bin/hearth doctor")
-    sys.stdout.write(check.stdout.decode("utf-8", "replace"))
-    ssh(options.host, "shred -u ~/hearth-cresset-token ~/hearth-admin-key.pub 2>/dev/null; rm -rf ~/hearth-payload")
-    return check.returncode
+    create = ssh(options.host, "umask 077; mktemp -d /tmp/hearth-enroll.XXXXXXXXXX")
+    staging = create.stdout.decode("utf-8", "replace").strip()
+    if not STAGING_PATTERN.fullmatch(staging):
+        fail("could not create a private staging directory on " + options.host)
+    try:
+        if create.returncode != 0:
+            fail("could not create a private staging directory on " + options.host)
+        token_path = staging + "/cresset-token"
+        payload_path = staging + "/payload"
+        write = ssh(options.host, "umask 077; cat > " + shlex.quote(token_path), token.encode("utf-8"))
+        if write.returncode != 0:
+            fail("could not place the token on " + options.host)
+        if not copy_payload(options.host, payload_path):
+            fail("could not copy Hearth to " + options.host)
+        print("copied Hearth")
+
+        flags = ["--user", options.user, "--device", device, "--cresset-url", options.cresset_url,
+                 "--cresset-token-file", token_path, "--payload", payload_path]
+        if key is not None:
+            key_path = staging + "/admin-key.pub"
+            upload = ssh(options.host, "cat > " + shlex.quote(key_path), key)
+            if upload.returncode != 0:
+                fail("could not upload the admin public key to " + options.host)
+            checksum = ssh(options.host, "sha256sum -- " + shlex.quote(key_path))
+            if checksum.returncode != 0:
+                fail("could not verify the admin public key on " + options.host)
+            if checksum.stdout.partition(b" ")[0] != hashlib.sha256(key).hexdigest().encode("ascii"):
+                fail("the admin public key checksum did not match on " + options.host)
+            flags += ["--ssh-admin-key", key_path]
+        if options.hermes:
+            flags.append("--hermes")
+        install = ssh(options.host, "cd " + shlex.quote(payload_path) + " && sudo -n ./installer/install-linux.sh "
+                      + shlex.join(flags))
+        sys.stdout.write(install.stdout.decode("utf-8", "replace"))
+        if install.returncode != 0:
+            sys.stderr.write(install.stderr.decode("utf-8", "replace"))
+            fail("the installer failed")
+        check = ssh(options.host, "sudo -n -u " + shlex.quote(options.user) + " /usr/local/bin/hearth doctor")
+        sys.stdout.write(check.stdout.decode("utf-8", "replace"))
+        if check.returncode != 0:
+            sys.stderr.write(check.stderr.decode("utf-8", "replace"))
+    finally:
+        cleanup = ssh(options.host, "rm -rf -- " + shlex.quote(staging))
+        if cleanup.returncode != 0:
+            print("error: could not remove the staging directory " + staging + " on " + options.host, file=sys.stderr)
+    return check.returncode or cleanup.returncode
 
 
 if __name__ == "__main__":

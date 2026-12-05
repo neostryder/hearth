@@ -295,7 +295,7 @@ class Core:
 
     def execution_problem(self, item, now):
         if store.read_pause(now) is not None:
-            return "remote help was paused"
+            return actions.PAUSED_REASON
         problem = policy_module.validate_args(item["action"], item["args"])
         if problem:
             return problem
@@ -321,7 +321,8 @@ class Core:
                 item["state"] = "running"
             store.save(item)
         if not problem:
-            result = actions.execute(item["action"], item["args"], self.config, run=self.run, busy=self.busy)
+            result = actions.execute(item["action"], item["args"], self.config, run=self.run, busy=self.busy,
+                                     paused=lambda: store.read_pause(self.clock()) is not None)
             with store.locked():
                 item = store.load(request_id)
                 if item is None or item["state"] != "running":

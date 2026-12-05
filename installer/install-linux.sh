@@ -79,11 +79,27 @@ stage=""
 installed=0
 backed_up=0
 socket_restarted=0
+cresset_changed=0
+cresset_config_saved=0
+cresset_token_saved=0
+restore_cresset_file() {
+    local file="$1" saved="$2"
+    if [ "$saved" -eq 1 ]; then
+        install -m 600 -T -- "$file.old" "$file"
+    else
+        rm -f -- "$file"
+    fi || echo "error: cannot restore $file" >&2
+}
+
 finish_install() {
     local status="$1"
     trap - ERR EXIT
     set +e
     if [ "$status" -ne 0 ]; then
+        if [ "$cresset_changed" -eq 1 ]; then
+            restore_cresset_file "$etc/cresset-token" "$cresset_token_saved"
+            restore_cresset_file "$etc/cresset.json" "$cresset_config_saved"
+        fi
         if [ "$installed" -eq 1 ]; then
             rm -rf -- "$lib"
         fi
@@ -147,6 +163,15 @@ fi
 
 if [ -n "$cresset_url" ] && [ -n "$cresset_token_file" ]; then
     [ -r "$cresset_token_file" ] || fail "cannot read the Cresset token file"
+    if [ -f "$etc/cresset.json" ]; then
+        install -m 600 -T -- "$etc/cresset.json" "$etc/cresset.json.old"
+        cresset_config_saved=1
+    fi
+    if [ -f "$etc/cresset-token" ]; then
+        install -m 600 -T -- "$etc/cresset-token" "$etc/cresset-token.old"
+        cresset_token_saved=1
+    fi
+    cresset_changed=1
     install -m 600 "$cresset_token_file" "$etc/cresset-token"
     python3 - "$etc/cresset.json" "$cresset_url" "$etc/cresset-token" <<'EOF'
 import json, sys

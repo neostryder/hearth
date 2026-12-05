@@ -6,6 +6,7 @@ import subprocess
 OUTPUT_LIMIT = 4000
 SECRET_LINE = re.compile(r"token|secret|password|key\s*=|bearer|[a-z0-9+/_-]{32,}", re.I)
 BUSY_PROCESSES = ("gamescope", "reaper", "zoom")
+PAUSED_REASON = "remote help was paused"
 
 
 def package_manager():
@@ -86,7 +87,7 @@ def redact_output(output):
                      for line in output.splitlines())[-OUTPUT_LIMIT:]
 
 
-def execute(action, args, config, run=subprocess.run, busy=is_busy):
+def execute(action, args, config, run=subprocess.run, busy=is_busy, paused=lambda: False):
     if action == "system.restart" and busy():
         return {"ok": False, "exit": None, "output": "", "reason": "busy", "lines": 0}
     steps = steps_for(action, args, config)
@@ -94,7 +95,12 @@ def execute(action, args, config, run=subprocess.run, busy=is_busy):
         return {"ok": False, "exit": None, "output": "", "reason": "unsupported", "lines": 0}
     collected = []
     last = 0
+    reason = None
     for argv in steps:
+        if paused():
+            last = None
+            reason = PAUSED_REASON
+            break
         try:
             result = run(argv, capture_output=True, text=True, errors="replace", timeout=3600)
         except FileNotFoundError:
@@ -109,7 +115,9 @@ def execute(action, args, config, run=subprocess.run, busy=is_busy):
         last = result.returncode
         if result.returncode != 0 and not action.startswith("diag."):
             break
+    if last is not None and last != 0:
+        reason = "exit " + str(last)
     output = "\n".join(text.rstrip("\n") for text in collected)
     return {"ok": last == 0, "exit": last, "output": redact_output(output),
-            "reason": None if last == 0 else "exit " + str(last),
+            "reason": reason,
             "lines": sum(len(text.splitlines()) for text in collected)}

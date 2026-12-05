@@ -8,7 +8,11 @@ echo "syntax ok"
 grep -qx 'SocketGroup=hearth' "$here/installer/systemd/hearth.socket"
 grep -qx 'SocketMode=0660' "$here/installer/systemd/hearth.socket"
 printf 'ssh-ed25519 AAAATESTKEY test\n' > "$work/key.pub"
-bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" --device testbox --ssh-admin-key "$work/key.pub"
+printf 'initial-token\n' > "$work/initial-token"
+bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" --device testbox \
+    --ssh-admin-key "$work/key.pub" --cresset-url https://old.example --cresset-token-file "$work/initial-token"
+etc="$work/root/etc/hearth"
+cp "$etc/cresset.json" "$work/initial.json"
 for f in usr/local/lib/hearth/hearthd.py usr/local/lib/hearth/hearth/core.py usr/local/lib/hearth/cresset_notify.py usr/local/bin/hearth etc/hearth/config.json etc/hearth/admin_authorized_keys; do
     [ -e "$work/root/$f" ] || { echo "missing $f"; exit 1; }
 done
@@ -26,7 +30,9 @@ out=$(HEARTH_ROOT="$work/root" python3 "$work/root/usr/local/lib/hearth/authkeys
 echo "authkeys pause ok"
 lib="$work/root/usr/local/lib/hearth"
 touch "$lib/previous-tree"
+printf 'replacement-token\n' > "$work/replacement-token"
 if bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" \
+    --cresset-url https://new.example --cresset-token-file "$work/replacement-token" \
     --ssh-admin-key "$work/missing.pub" >"$work/rollback.log" 2>&1; then
     echo "install unexpectedly accepted a missing public key"
     exit 1
@@ -35,6 +41,14 @@ grep -q 'cannot read the admin public key' "$work/rollback.log"
 [ -f "$lib/previous-tree" ]
 [ ! -e "$lib.old" ]
 echo "rollback restored the previous helper"
+cmp "$work/initial.json" "$etc/cresset.json"
+cmp "$work/initial-token" "$etc/cresset-token"
+cmp "$work/initial.json" "$etc/cresset.json.old"
+cmp "$work/initial-token" "$etc/cresset-token.old"
+for f in cresset.json cresset-token cresset.json.old cresset-token.old; do
+    [ "$(stat -c '%a:%u' "$etc/$f")" = "600:$(id -u)" ]
+done
+echo "rollback restored the previous Cresset settings"
 
 mkdir -p "$work/payload/src"
 cp -r "$here/src/hearth" "$here/src/authkeys.py" "$work/payload/src/"

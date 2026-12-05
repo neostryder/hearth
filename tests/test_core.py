@@ -233,6 +233,33 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.runner.calls, [])
         self.assertIn("remote help was paused", store.tail(paths.ACTIVITY_LOG, 1)[0])
 
+    def test_worker_checks_for_pause_after_claiming_the_request(self):
+        reply = self.ask("request", action="diag.disk")
+        steps_for = actions.steps_for
+
+        def pause_before_launch(action, args, config):
+            self.assertEqual(store.load(reply["id"])["state"], "running")
+            store.set_pause(0)
+            return steps_for(action, args, config)
+
+        with patch.object(actions, "steps_for", side_effect=pause_before_launch):
+            self.assertEqual(self.engine.run_request(reply["id"])["state"], "failed")
+        self.assertEqual(self.runner.calls, [])
+        self.assertIn("remote help was paused", store.tail(paths.ACTIVITY_LOG, 1)[0])
+
+    def test_worker_finishes_the_started_step_and_skips_later_steps_while_paused(self):
+        reply = self.ask("request", action="diag.os")
+
+        def pause_during_step(argv, **kwargs):
+            store.set_pause(0)
+            return self.runner(argv, **kwargs)
+
+        self.engine.run = pause_during_step
+        item = self.engine.run_request(reply["id"])
+        self.assertEqual(item["state"], "failed")
+        self.assertEqual(item["result"]["output"], "ok")
+        self.assertEqual(self.runner.calls, [["cat", "/etc/os-release"]])
+
     def test_worker_rechecks_current_argument_rules(self):
         reply = self.ask("request", action="diag.journal", args={"lines": "500"})
         with patch.dict(policy.ARG_RULES, {"diag.journal": {"lines": r"[0-9]{1,2}"}}):
