@@ -101,6 +101,7 @@ units="$prefix/etc/systemd/system"
 say "installing helper files"
 install -d -m 755 "$(dirname "$lib")" "$bin" "$etc" "$logdir"
 install -d -m 755 "$var"
+install -d -m 700 "$etc/spool"
 install -d -m 700 "$var/requests"
 
 backup="$lib.old"
