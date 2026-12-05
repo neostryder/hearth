@@ -34,6 +34,13 @@ class EvaluateTests(unittest.TestCase):
         decision = policy.evaluate(BASE, "install.flatpak", {"app": "com.example.Thing"}, NOON)
         self.assertEqual((decision.kind, decision.self_approvable), ("ask", True))
 
+    def test_owner_only_approval_can_be_switched_on_for_every_asked_request(self):
+        strict = dict(BASE, self_approve=False)
+        for action, args in (("install.flatpak", {"app": "com.example.Thing"}), ("system.restart", {})):
+            decision = policy.evaluate(strict, action, args, NOON)
+            self.assertEqual((decision.kind, decision.self_approvable), ("ask", False))
+        self.assertEqual(policy.evaluate(strict, "diag.disk", {}, NOON).kind, "auto")
+
     def test_restart_runs_only_in_the_night_window(self):
         self.assertEqual(policy.evaluate(BASE, "system.restart", {}, THREE_AM).kind, "auto")
         self.assertEqual(policy.evaluate(BASE, "system.restart", {}, NOON).kind, "ask")

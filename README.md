@@ -5,7 +5,7 @@ Hearth lets a family member's Hermes assistant and the family's technical helper
 Run the Linux installer as root:
 
 ```
-sudo ./installer/install-linux.sh --user NAME [--device NAME] [--cresset-url URL --cresset-token-file FILE] [--ssh-admin-key FILE] [--enable-nightly] [--minimax-key-file FILE] [--warp-org NAME --warp-client-id ID --warp-secret-file FILE] [--no-hermes] [--no-warp]
+sudo ./installer/install-linux.sh --user NAME [--device NAME] [--cresset-url URL --cresset-token-file FILE] [--ssh-admin-key FILE] [--enable-nightly] [--owner-approval-only] [--minimax-key-file FILE] [--warp-org NAME --warp-client-id ID --warp-secret-file FILE] [--no-hermes] [--no-warp]
 ```
 
 The installer creates the `hearth` group and adds the primary user to it. Every install also installs Cloudflare WARP and runs Hermes's own upstream installer for that user, then queues a Hermes Desktop build that runs at the lowest priority and starts only when no Steam game is running; `--no-warp` and `--no-hermes` skip them. `--warp-org`, `--warp-client-id`, and `--warp-secret-file` enroll WARP into a Zero Trust team without a login, and `--minimax-key-file` makes MiniMax-M3.1-Flash the default Hermes model. Secret files are read once and never printed. For a test install, `--prefix DIR` puts everything in a folder and leaves the system services alone.
@@ -52,6 +52,8 @@ The skill in hermes-skill/hearth tells Hermes to ask Hearth instead of using sud
 ## Policy
 
 The policy file /etc/hearth/policy.json sets which actions run without waiting for approval. The default auto list covers all diagnostics, OS updates, Flatpak updates, and Hermes updates. It also covers installs from a short vetted Flatpak list and restarts between 02:00 and 05:00 local time. For each action that runs this way, the owner gets a transactional notice.
+
+Setting `"self_approve": false` in the policy file makes every request outside the auto list wait for the owner in Cresset, so the person at the computer (and Hermes, which runs as that person) cannot approve it locally. Use this where the person is not technical and Hermes is the only way they ask for things.
 
 A restart is put off while a game, a video call, or Steam is running. Hearth checks for gamescope, reaper, or zoom processes to tell.
 

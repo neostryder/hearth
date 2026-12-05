@@ -30,6 +30,7 @@ DEFAULT_POLICY = {
         ]
     },
     "restart_window": {"start": "02:00", "end": "05:00"},
+    "self_approve": True,
     "never_self_approve": [
         "run",
         "install.remote_tool",
@@ -132,4 +133,4 @@ def evaluate(policy, action, args, now_minutes):
         return Decision("auto")
     if action == "system.restart" and in_window(policy["restart_window"], now_minutes):
         return Decision("auto")
-    return Decision("ask", True)
+    return Decision("ask", policy.get("self_approve", True) is True)

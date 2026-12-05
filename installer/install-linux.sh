@@ -13,6 +13,7 @@ warp_client_id=""
 warp_secret_file=""
 minimax_key_file=""
 enable_nightly=0
+owner_approval_only=0
 admin_key=""
 cresset_url=""
 cresset_token_file=""
@@ -27,6 +28,7 @@ usage: install-linux.sh [options]
   --cresset-token-file F   file holding this device's Cresset send token
   --ssh-admin-key FILE     public key that may sign in as hearth-admin
   --enable-nightly         turn on the nightly maintenance timer
+  --owner-approval-only    only the owner can approve a request (the person at the computer and Hermes cannot)
   --hermes                 install Hermes for that person with the upstream installer,
                            then build Hermes Desktop at low priority once no game is running
                            (this is the default; --no-hermes skips it)
@@ -48,6 +50,7 @@ while [ $# -gt 0 ]; do
         --cresset-token-file) cresset_token_file="$2"; shift 2 ;;
         --ssh-admin-key) admin_key="$2"; shift 2 ;;
         --enable-nightly) enable_nightly=1; shift ;;
+        --owner-approval-only) owner_approval_only=1; shift ;;
         --hermes) install_hermes=1; shift ;;
         --no-hermes) install_hermes=0; shift ;;
         --minimax-key-file) minimax_key_file="$2"; shift 2 ;;
@@ -189,6 +192,22 @@ with open(path, "w", encoding="utf-8") as handle:
     json.dump({"device": device, "primary_user": user, "sender": "hearth-" + device}, handle, indent=2)
 EOF
     chmod 644 "$etc/config.json"
+fi
+
+if [ "$owner_approval_only" -eq 1 ]; then
+    python3 - "$etc/policy.json" <<'EOF'
+import json, os, sys
+path = sys.argv[1]
+try:
+    with open(path, "r", encoding="utf-8") as handle:
+        policy = json.load(handle)
+except FileNotFoundError:
+    policy = {}
+policy["self_approve"] = False
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(policy, handle, indent=2)
+os.chmod(path, 0o644)
+EOF
 fi
 
 if [ -n "$cresset_url" ] && [ -n "$cresset_token_file" ]; then
