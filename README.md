@@ -15,10 +15,10 @@ The installer stages the new files and checks that they import before it swaps t
 On macOS 12 or newer, install the Command Line Tools for /usr/bin/python3, then run the macOS installer:
 
 ```
-sudo /bin/bash ./installer/install-macos.sh --user NAME [--enable-nightly] [--wireguard-config FILE]
+sudo /bin/bash ./installer/install-macos.sh --user NAME [--enable-nightly]
 ```
 
-The macOS installer accepts the Linux options above and uses launchd. It can also set up a system WireGuard tunnel with Homebrew. It copies the Hermes skills that support macOS and queues a low priority Desktop build. You may need to turn on Remote Login in System Settings > General > Sharing. Homebrew, Cloudflare WARP, and Hermes Desktop each have their own OS and hardware requirements.
+The macOS installer accepts the Linux options above and uses launchd. It copies the Hermes skills that support macOS and queues a low priority Desktop build. You may need to turn on Remote Login in System Settings > General > Sharing. Homebrew, Cloudflare WARP, and Hermes Desktop each have their own OS and hardware requirements.
 
 An administrator can run the macOS installer through sudo with `--user NAME` to set up Hearth for a standard (non-administrator) account, and Hermes runs as that standard account. The installer records the Homebrew owner as `brew_user` in /etc/hearth/config.json, and Hearth uses that account for Homebrew actions. If Homebrew is not installed, the installer uses the administrator who ran sudo as the Homebrew owner, or the primary user if that user is an administrator.
 

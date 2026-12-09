@@ -20,7 +20,6 @@ lib="$root/usr/local/lib/hearth"
 etc="$root/etc/hearth"
 user=$(id -un)
 printf 'test value\n' > "$work/input"
-printf '[Interface]\n' > "$work/wg.conf"
 ssh-keygen -q -t ed25519 -N '' -C test -f "$work/key"
 printf 'ssh-ed25519 AAAATESTKEY test\n' > "$work/invalid.pub"
 cat "$work/key.pub" "$work/key.pub" > "$work/multiple.pub"
@@ -36,7 +35,7 @@ reject() {
 }
 
 for flag in --user --device --payload --prefix --cresset-url --cresset-token-file --ssh-admin-key \
-    --minimax-key-file --warp-org --warp-client-id --warp-secret-file --wireguard-config; do
+    --minimax-key-file --warp-org --warp-client-id --warp-secret-file; do
     reject 'usage: install-macos.sh' "$flag"
 done
 reject 'usage: install-macos.sh' --device --enable-nightly
@@ -128,7 +127,7 @@ PY
 echo "Hermes Desktop job writes a completion status on success and failure"
 
 sed -E \
-    -e 's@^([[:space:]]*(lib|bin|etc|var|logdir|units|wg_dir|mdm_dir))="\$prefix@\1="$TEST_ROOT$prefix@' \
+    -e 's@^([[:space:]]*(lib|bin|etc|var|logdir|units|mdm_dir))="\$prefix@\1="$TEST_ROOT$prefix@' \
     -e 's|/opt/homebrew|$TEST_ROOT/opt/homebrew|g' \
     -e 's|/usr/local/Homebrew|$TEST_ROOT/usr/local/Homebrew|g' \
     -e 's|brew_bin=/usr/local/bin|brew_bin="$TEST_ROOT/usr/local/bin"|' \
@@ -292,26 +291,6 @@ sudo() {
         [ "$1" = PATH=/usr/bin:/bin:/usr/sbin:/sbin ] || return 1
         shift
         case "$1" in
-            bash)
-                if [ "$(uname -m)" = arm64 ]; then
-                    [[ "$5" = */Homebrew/install/HEAD/install.sh ]] || return 1
-                    brew_bin="$TEST_ROOT/opt/homebrew/bin"
-                else
-                    [[ "$5" = */Homebrew/install/df3c25561*/install.sh ]] || return 1
-                    brew_bin="$TEST_ROOT/usr/local/bin"
-                    mkdir -p "$TEST_ROOT/usr/local/Homebrew"
-                fi
-                mkdir -p "$brew_bin"
-                touch "$brew_bin/brew"
-                chmod +x "$brew_bin/brew"
-                echo "$account Homebrew install" >> "$TEST_LOG"
-                ;;
-            shim_python)
-                shift
-                [ "$3" = --required ] || return 1
-                echo "$account trust $(basename "$4")" >> "$TEST_LOG"
-                shim_python "$@"
-                ;;
             "$TEST_ROOT/opt/homebrew/bin/brew"|"$TEST_ROOT/usr/local/bin/brew")
                 echo "$account ${*:2}" >> "$TEST_LOG"
                 ;;
@@ -368,14 +347,16 @@ echo "macOS Homebrew owner selection checks passed"
     }
     TEST_ROOT= run_darwin --prefix "$work/shim-prefix" > "$work/shim-prefix.log"
     check_package "$work/shim-prefix/usr/local/lib/hearth"
+    mkdir -p "$TEST_ROOT/opt/homebrew/bin"
+    printf '#!/bin/sh\n' > "$TEST_ROOT/opt/homebrew/bin/brew"
+    chmod +x "$TEST_ROOT/opt/homebrew/bin/brew"
     (
         cd "$payload"
         [ -O . ] && [ "$(find . -prune -perm 700 -print)" = . ] || exit 1
-        run_darwin --payload . --wireguard-config ../wg.conf --minimax-key-file ../input \
+        TEST_PREFIX_OWNER=caller run_darwin --payload . --minimax-key-file ../input \
             --cresset-url https://example.test --cresset-token-file ../input > "$work/standard.log"
     )
-    for expected in 'caller Homebrew install' 'caller trust brew' 'caller install wireguard-tools' \
-        'caller trust bash' 'caller install --cask cloudflare-warp' 'standard Hermes install' \
+    for expected in 'caller install --cask cloudflare-warp' 'standard Hermes install' \
         'standard hermes config set model.provider minimax' 'standard hermes config set model.default MiniMax-M4'; do
         grep -qxF "$expected" "$TEST_LOG"
     done
@@ -400,14 +381,11 @@ for path in (skill / "SKILL.md", skill / "test-data/fixture"):
 build = plistlib.loads((jobs / "com.hearth.hermes-desktop-build.plist").read_bytes())
 assert build["UserName"] == "standard"
 assert build["WorkingDirectory"] == build["EnvironmentVariables"]["HOME"] == "/Users/standard"
-assert (root / "usr/local/etc/wireguard/hearth.conf").is_file()
 config = root / "etc/hearth/config.json"
 data = json.loads(config.read_text())
 config.write_text(json.dumps({**data, "custom": {"keep": True}}))
 PY
-    run_darwin --no-hermes --wireguard-config "$work/wg.conf" > "$work/standard-rerun.log"
-    grep -qxF 'owner trust brew' "$TEST_LOG"
-    grep -qxF 'owner install wireguard-tools' "$TEST_LOG"
+    run_darwin --no-hermes > "$work/standard-rerun.log"
     grep -qxF 'owner install --cask cloudflare-warp' "$TEST_LOG"
     grep -qF '"brew_user": "owner"' "$TEST_ROOT/etc/hearth/config.json"
     grep -qF '"keep": true' "$TEST_ROOT/etc/hearth/config.json"
@@ -416,16 +394,8 @@ PY
     ! grep -qF '"brew_user"' "$TEST_ROOT/etc/hearth/config.json"
     [ "$(grep -cF 'running as root without SUDO_USER' "$work/standard-no-owner.log")" -eq 1 ]
     [ "$(grep -cF 'skipping Homebrew steps' "$work/standard-no-owner.log")" -eq 1 ]
-    TEST_ROOT="$work/blocked"
-    if run_darwin --wireguard-config "$work/wg.conf" > "$work/blocked.log" 2>&1; then
-        echo "the macOS installer accepted WireGuard without a Homebrew owner"
-        exit 1
-    fi
-    grep -qF 'WireGuard needs wireguard-tools' "$work/blocked.log"
-    [ ! -e "$TEST_ROOT" ]
     TEST_ROOT="$work/intel"
-    SUDO_USER=caller TEST_ARCH=x86_64 run_darwin --no-hermes --no-warp --wireguard-config "$work/wg.conf" > "$work/intel.log"
-    [ -x "$TEST_ROOT/usr/local/bin/brew" ]
+    SUDO_USER=caller TEST_ARCH=x86_64 run_darwin --no-hermes --no-warp > "$work/intel.log"
     grep -qF '"brew_user": "caller"' "$TEST_ROOT/etc/hearth/config.json"
 
     TEST_ROOT="$work/permission"
@@ -526,7 +496,7 @@ EOF
     grep -qxF 'error: sshd is not using the Hearth key command' "$work/admin-wrong-command.log"
     [ -f "$TEST_ROOT/usr/local/lib/hearth/previous-tree" ]
 )
-echo "macOS standard user install and WireGuard preflight checks passed with Darwin shims"
+echo "macOS standard user install checks passed with Darwin shims"
 echo "macOS administrator resume, permission guidance, and WARP enrollment checks passed with Darwin shims"
 echo "macOS sshd keyword casing, quoted command, and wrong command rollback checks passed with Darwin shims"
 
@@ -540,8 +510,7 @@ chmod 775 "$root/usr/local/lib" "$root/usr/local/bin"
 out=$(bash "$installer" --prefix "$root" --user "$user" --device testbox \
     --payload "$payload" --ssh-admin-key "$work/key.pub" --owner-approval-only \
     --cresset-url https://example.test --cresset-token-file "$work/input" \
-    --warp-org testteam --warp-client-id test.access --warp-secret-file "$work/input" \
-    --wireguard-config "$work/wg.conf")
+    --warp-org testteam --warp-client-id test.access --warp-secret-file "$work/input")
 case "$out" in *"test value"*) echo "the installer printed a secret"; exit 1 ;; esac
 case "$out" in *"skipping the Hermes Desktop build"*) ;; *) exit 1 ;; esac
 [ -x "$root/usr/local/bin/hearth" ]
@@ -550,11 +519,11 @@ check_package "$lib"
 [ "$(stat -f %Lp "$root/usr/local/lib")" = 775 ]
 [ "$(stat -f %Lp "$root/usr/local/bin")" = 775 ]
 [ "$(stat -f %Lp "$root/var/db/hearth/sock")" = 750 ]
-for plist in helper poll maintenance wireguard; do
+for plist in helper poll maintenance; do
     [ "$(stat -f %Lp "$root/Library/LaunchDaemons/com.hearth.$plist.plist")" = 644 ]
 done
 mdm="$root/Library/Managed Preferences/com.cloudflare.warp.plist"
-for private in "$etc/cresset-token" "$etc/cresset.json" "$mdm" "$root/usr/local/etc/wireguard/hearth.conf"; do
+for private in "$etc/cresset-token" "$etc/cresset.json" "$mdm"; do
     [ "$(stat -f %Lp "$private")" = 600 ]
 done
 python3 - "$mdm" "$work/input" <<'PY'
@@ -567,7 +536,6 @@ assert settings == {"organization": "testteam", "auth_client_id": "test.access",
                     "auth_client_secret": expected, "service_mode": "warp",
                     "auto_connect": 1, "onboarding": False, "switch_locked": False}
 PY
-cmp -s "$root/usr/local/etc/wireguard/hearth.conf" "$work/wg.conf"
 HEARTH_ROOT="$root" python3 -B "$lib/authkeys.py" | cmp -s - "$work/key.pub"
 printf '0\n' > "$root/var/db/hearth/pause"
 [ -z "$(HEARTH_ROOT="$root" python3 -B "$lib/authkeys.py")" ]

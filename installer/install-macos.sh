@@ -12,7 +12,6 @@ install_warp=auto
 warp_org=""
 warp_client_id=""
 warp_secret_file=""
-wireguard_config=""
 minimax_key_file=""
 enable_nightly=0
 owner_approval_only=0
@@ -38,14 +37,13 @@ usage: install-macos.sh [options]
   --warp-client-id ID      Access service token client id used to enroll WARP without a login
   --warp-secret-file F     file holding that service token's client secret
   --no-warp                do not install or start Cloudflare WARP
-  --wireguard-config FILE  install a system WireGuard tunnel from FILE
   --prefix DIR             install under DIR without touching services (testing)
 EOF
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --user|--device|--payload|--cresset-url|--cresset-token-file|--ssh-admin-key|--minimax-key-file|--warp-org|--warp-client-id|--warp-secret-file|--wireguard-config|--prefix)
+        --user|--device|--payload|--cresset-url|--cresset-token-file|--ssh-admin-key|--minimax-key-file|--warp-org|--warp-client-id|--warp-secret-file|--prefix)
             case "${2-}" in
                 ""|-h|--*) echo "missing value for $1" >&2; usage >&2; exit 2 ;;
             esac
@@ -67,7 +65,6 @@ while [ $# -gt 0 ]; do
         --warp-client-id) warp_client_id="$2"; shift 2 ;;
         --warp-secret-file) warp_secret_file="$2"; shift 2 ;;
         --no-warp) install_warp=0; shift ;;
-        --wireguard-config) wireguard_config="$2"; shift 2 ;;
         --desktop) shift ;;
         --prefix) prefix="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
@@ -75,7 +72,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-for path_var in payload cresset_token_file admin_key minimax_key_file warp_secret_file wireguard_config; do
+for path_var in payload cresset_token_file admin_key minimax_key_file warp_secret_file; do
     case "${!path_var}" in
         ""|/*) ;;
         *) printf -v "$path_var" '%s/%s' "$PWD" "${!path_var}" ;;
@@ -114,7 +111,7 @@ else
     prefix=$(cd "$prefix" && pwd -P)
     [ "$prefix" != / ] || fail "--prefix must be a test directory"
 fi
-for input in "$minimax_key_file" "$warp_secret_file" "$wireguard_config"; do
+for input in "$minimax_key_file" "$warp_secret_file"; do
     [ -z "$input" ] || { [ -r "$input" ] && [ -s "$input" ]; } || fail "cannot read a supplied secret file"
 done
 if [ -n "$warp_org$warp_client_id$warp_secret_file" ] && { [ -z "$warp_org" ] || [ -z "$warp_client_id" ] || [ -z "$warp_secret_file" ]; }; then
@@ -132,7 +129,6 @@ etc="$prefix/etc/hearth"
 var="$prefix/var/db/hearth"
 logdir="$prefix/var/log/hearth"
 units="$prefix/Library/LaunchDaemons"
-wg_dir="$prefix/usr/local/etc/wireguard"
 
 sshd_effective() {
     /usr/sbin/sshd -T "$@" | LC_ALL=C awk '
@@ -298,22 +294,7 @@ if [ -z "$prefix" ]; then
     brew_user=$(select_brew_user || true)
     brew_help="An administrator must set up Homebrew under their account, then rerun this installer through sudo."
     if [ -z "$brew_user" ]; then
-        if [ -n "$wireguard_config" ]; then
-            fail "WireGuard needs wireguard-tools. $brew_help"
-        fi
         say "skipping Homebrew steps. $brew_help"
-    elif [ -n "$wireguard_config" ]; then
-        is_admin "$brew_user" || fail "the system WireGuard job needs an administrator-owned Homebrew installation"
-        require_trusted_paths "$wg_dir" "$wg_dir/hearth.conf"
-        if [ ! -x "$brew" ]; then
-            say "installing Homebrew for WireGuard as $brew_user"
-            as_brew bash -c '
-                script=$(curl -fsSL "$1") && exec bash -c "$script"
-            ' bash "$brew_installer" || fail "set up Homebrew as $brew_user, then rerun with --wireguard-config"
-        fi
-        require_trusted_paths --brew --required "$brew"
-        as_brew "$brew" install wireguard-tools || fail "run brew install wireguard-tools as $brew_user, then rerun with --wireguard-config"
-        require_trusted_paths --brew --required "$brew_bin/bash" "$brew_bin/wg" "$brew_bin/wg-quick" "$brew_bin/wireguard-go"
     fi
 fi
 
@@ -561,14 +542,6 @@ if [ -n "$prefix" ]; then
     for label in helper poll maintenance; do
         deploy_job "$payload/installer/launchd/com.hearth.$label.plist" 0
     done
-    if [ -n "$wireguard_config" ]; then
-        [ -d "$wg_dir" ] || install -d -m 700 "$wg_dir"
-        save_file "$wg_dir/hearth.conf"
-        if ! [ "$wireguard_config" -ef "$wg_dir/hearth.conf" ]; then
-            install -m 600 "$wireguard_config" "$wg_dir/hearth.conf"
-        fi
-        deploy_job "$payload/installer/launchd/com.hearth.wireguard.plist" 0
-    fi
     say "skipping the Hermes Desktop build under --prefix"
     say "prefix install done, services untouched"
     exit 0
@@ -747,25 +720,6 @@ os.chmod(path, 0o600)
         fi
     fi
     queue_desktop
-fi
-
-if [ -n "$wireguard_config" ]; then
-    [ -d "$wg_dir" ] || install -d -m 700 -o root -g wheel "$wg_dir"
-    save_file "$wg_dir/hearth.conf"
-    if ! [ "$wireguard_config" -ef "$wg_dir/hearth.conf" ]; then
-        install -m 600 -o root -g wheel "$wireguard_config" "$wg_dir/hearth.conf"
-    fi
-    chmod 600 "$wg_dir/hearth.conf"
-    chown root:wheel "$wg_dir/hearth.conf"
-    "$python3" - "$payload/installer/launchd/com.hearth.wireguard.plist" "$rollback/com.hearth.wireguard.plist" "$brew_bin" <<'PY'
-import plistlib, sys
-with open(sys.argv[1], "rb") as handle:
-    job = plistlib.load(handle)
-job["ProgramArguments"][-1] = sys.argv[3]
-with open(sys.argv[2], "wb") as handle:
-    plistlib.dump(job, handle)
-PY
-    deploy_job "$rollback/com.hearth.wireguard.plist" 1
 fi
 
 enroll_warp() {
