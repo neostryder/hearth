@@ -19,12 +19,12 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(policy.evaluate(BASE, "diag.games", {}, NOON).kind, "auto")
         self.assertIsNone(policy.validate_args("diag.games", {}))
 
-    def test_message_to_aaron_runs_without_asking_and_needs_text(self):
-        self.assertEqual(policy.evaluate(BASE, "notify.aaron", {"message": "x"}, NOON).kind, "auto")
-        self.assertIsNone(policy.validate_args("notify.aaron", {"message": "The game will not start"}))
-        self.assertIsNotNone(policy.validate_args("notify.aaron", {}))
-        self.assertIsNotNone(policy.validate_args("notify.aaron", {"message": ""}))
-        self.assertIsNotNone(policy.validate_args("notify.aaron", {"message": "x" * 501}))
+    def test_message_to_the_administrator_runs_without_asking_and_needs_text(self):
+        self.assertEqual(policy.evaluate(BASE, "notify.admin", {"message": "x"}, NOON).kind, "auto")
+        self.assertIsNone(policy.validate_args("notify.admin", {"message": "The game will not start"}))
+        self.assertIsNotNone(policy.validate_args("notify.admin", {}))
+        self.assertIsNotNone(policy.validate_args("notify.admin", {"message": ""}))
+        self.assertIsNotNone(policy.validate_args("notify.admin", {"message": "x" * 501}))
 
     def test_vetted_install_runs_without_asking(self):
         decision = policy.evaluate(BASE, "install.flatpak", {"app": "org.mozilla.firefox"}, NOON)
@@ -45,7 +45,7 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(policy.evaluate(BASE, "system.restart", {}, THREE_AM).kind, "auto")
         self.assertEqual(policy.evaluate(BASE, "system.restart", {}, NOON).kind, "ask")
 
-    def test_custom_command_needs_aaron_alone(self):
+    def test_custom_command_needs_the_administrator_alone(self):
         decision = policy.evaluate(BASE, "run", {"command": "id"}, NOON)
         self.assertEqual((decision.kind, decision.self_approvable), ("ask", False))
 

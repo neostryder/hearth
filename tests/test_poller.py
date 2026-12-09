@@ -44,7 +44,7 @@ class PollerTests(unittest.TestCase):
         self.assertEqual(self.run_poll([self.decision()])["settled"], 0)
         self.assertEqual(store.load(self.request_id)["state"], "pending")
 
-    def test_approve_answer_approves_as_aaron(self):
+    def test_approve_answer_approves_as_the_administrator(self):
         self.assertEqual(self.run_poll([self.decision(state="answered", option_id="approve")])["settled"], 1)
         item = store.load(self.request_id)
         self.assertEqual((item["state"], item["approver"]), ("approved", "admin"))

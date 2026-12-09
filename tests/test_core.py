@@ -111,7 +111,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(store.load(reply["id"])["state"], "done")
         self.assertEqual(self.notifier.sent[0][1], "transactional")
 
-    def test_unvetted_request_waits_and_asks_aaron(self):
+    def test_unvetted_request_waits_and_asks_the_administrator(self):
         reply = self.ask("request", action="install.flatpak", args={"app": "com.example.Thing"}, via="hermes")
         self.assertEqual(reply["state"], "pending")
         self.assertEqual(self.launched, [])
@@ -131,7 +131,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(store.load(reply["id"])["state"], "pending")
         self.assertEqual(self.launched, [])
 
-    def test_grant_needs_root_and_lets_aaron_approve_anything(self):
+    def test_grant_needs_root_and_lets_the_administrator_approve_anything(self):
         reply = self.ask("request", action="run", args={"command": "id"})
         self.assertFalse(self.ask("grant", id=reply["id"])["ok"])
         granted = self.ask("grant", uid=ROOT_UID, id=reply["id"])
@@ -257,8 +257,8 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.runner.calls, [])
         self.assertIn("remote help was paused", store.tail(paths.ACTIVITY_LOG, 1)[0])
 
-    def test_message_to_aaron_goes_through_the_cresset_kit(self):
-        reply = self.ask("request", action="notify.aaron", args={"message": "Steam will not open"})
+    def test_message_to_the_administrator_goes_through_the_cresset_kit(self):
+        reply = self.ask("request", action="notify.admin", args={"message": "Steam will not open"})
         item = self.engine.run_request(reply["id"])
         self.assertEqual(item["state"], "done")
         argv = self.runner.calls[0]
