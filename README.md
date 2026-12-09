@@ -71,6 +71,8 @@ The skill in hermes-skill/hearth tells the assistant to ask Hearth instead of us
 
 ## Policy
 
+Hearth reads `admin_name` from /etc/hearth/config.json, and from /etc/hearth/policy.json when config does not set it. That name appears in the activity log and in approval replies. A missing or blank value shows as "the administrator", with a capital letter when the name starts a sentence.
+
 The policy file /etc/hearth/policy.json sets which actions run without waiting for approval. The default auto list covers all diagnostics, `notify.admin`, OS updates, Flatpak updates, Homebrew updates, and Hermes updates. It also covers installs from short vetted Flatpak and Homebrew lists, and restarts between 02:00 and 05:00 local time. On macOS, `install.package` also uses Homebrew and waits for approval by default. The owner gets a transactional notice for each action that runs automatically.
 
 Setting `"self_approve": false` in the policy file makes every request outside the auto list wait for an approval that the person at the computer cannot give, so that person and the assistant cannot approve it locally. Root on the computer still can. Use the setting where the person is not technical and the assistant is the only way they ask for things.
