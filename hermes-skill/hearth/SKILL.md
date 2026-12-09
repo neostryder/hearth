@@ -25,7 +25,7 @@ Reading and checking (these run at once, and changing nothing):
 
 - `diag.disk`, `diag.uptime`, `diag.os`, `diag.network`, `diag.services` (failed background services), `diag.updates` (waiting updates)
 - `diag.journal` with `--arg lines=100` (recent warnings, 1 to 500 lines)
-- `diag.games` on Linux (whether a game is running, whether local AI is paused for it, peak video memory, and the newest GPU error reports)
+- `diag.games` on Linux prints `/run/game-gate/status.json` when that file exists, and otherwise says that no game helper is installed. It also lists up to five names from `/var/log/game-crash-reports`. On macOS it says that no game helper is installed on this Mac.
 
 Changing things:
 
