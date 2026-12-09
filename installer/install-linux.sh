@@ -161,6 +161,8 @@ stage=$(mktemp -d "$lib.new.XXXXXXXX")
 chmod 755 "$stage"
 cp -r "$payload/src/hearth" "$stage/hearth"
 find "$stage/hearth" -name '__pycache__' -prune -exec rm -rf {} +
+find "$stage/hearth" -type d -exec chmod 755 {} +
+find "$stage/hearth" -type f -exec chmod 644 {} +
 install -m 755 "$payload/src/hearthd.py" "$stage/hearthd.py"
 install -m 755 "$payload/src/authkeys.py" "$stage/authkeys.py"
 install -m 644 "$payload/vendor/cresset_notify.py" "$stage/cresset_notify.py"
@@ -322,7 +324,7 @@ skills_root="$(getent passwd "$primary_user" | cut -d: -f6)/.hermes/skills/devop
 say "adding the Hermes skills"
 for skill_dir in "$payload"/hermes-skill/*/; do
     skill_name=$(basename "$skill_dir")
-    runuser -u "$primary_user" -- mkdir -p "$skills_root/$skill_name"
+    runuser -u "$primary_user" -- install -d -m 755 "$skills_root/$skill_name"
     install -m 644 -o "$primary_user" -g "$(id -gn "$primary_user")" "$skill_dir/SKILL.md" "$skills_root/$skill_name/SKILL.md"
 done
 

@@ -9,15 +9,42 @@ grep -qx 'SocketGroup=hearth' "$here/installer/systemd/hearth.socket"
 grep -qx 'SocketMode=0660' "$here/installer/systemd/hearth.socket"
 printf 'ssh-ed25519 AAAATESTKEY test\n' > "$work/key.pub"
 printf 'initial-token\n' > "$work/initial-token"
+payload="$work/payload"
+mkdir "$payload"
+cp -r "$here/src" "$here/installer" "$here/vendor" "$here/hermes-skill" "$payload/"
+mkdir "$payload/src/hearth/test-data"
+touch "$payload/src/hearth/test-data/fixture"
+find "$payload" -type d -exec chmod 700 {} +
+find "$payload" -type f -exec chmod 600 {} +
 bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" --device testbox \
-    --ssh-admin-key "$work/key.pub" --cresset-url https://old.example --cresset-token-file "$work/initial-token"
+    --payload "$payload" --ssh-admin-key "$work/key.pub" \
+    --cresset-url https://old.example --cresset-token-file "$work/initial-token"
 etc="$work/root/etc/hearth"
+lib="$work/root/usr/local/lib/hearth"
 cp "$etc/cresset.json" "$work/initial.json"
 for f in usr/local/lib/hearth/hearthd.py usr/local/lib/hearth/hearth/core.py usr/local/lib/hearth/cresset_notify.py usr/local/bin/hearth etc/hearth/config.json etc/hearth/admin_authorized_keys; do
     [ -e "$work/root/$f" ] || { echo "missing $f"; exit 1; }
 done
 grep -q '"device": "testbox"' "$work/root/etc/hearth/config.json"
 echo "files ok"
+bad_modes=$(find "$lib/hearth" \( -type d ! -perm 755 -o -type f ! -perm 644 \) -print)
+[ -z "$bad_modes" ] || { printf 'wrong package modes:\n%s\n' "$bad_modes"; exit 1; }
+for executable in "$lib" "$lib/hearthd.py" "$lib/authkeys.py"; do
+    [ "$(stat -c %a "$executable")" = 755 ]
+done
+[ "$(stat -c %a "$lib/cresset_notify.py")" = 644 ]
+echo "restricted payload package modes passed"
+import_cli='import os, sys; assert os.geteuid() != 0; sys.path.insert(0, sys.argv[1]); from hearth import cli'
+if [ "$(id -u)" -ne 0 ]; then
+    python3 -I -B -c "$import_cli" "$lib"
+    echo "unprivileged CLI import passed"
+elif command -v runuser >/dev/null && id nobody >/dev/null 2>&1; then
+    chmod o+x "$work"
+    runuser -u nobody -- python3 -I -B -c "$import_cli" "$lib"
+    echo "unprivileged CLI import passed"
+else
+    echo "SKIP: unprivileged CLI import requires runuser and nobody when run as root"
+fi
 out=$(HEARTH_ROOT="$work/root" python3 "$work/root/usr/local/lib/hearth/authkeys.py")
 [ "$out" = "ssh-ed25519 AAAATESTKEY test" ] || { echo "authkeys did not print the key"; exit 1; }
 mkdir -p "$work/root/var/lib/hearth"
@@ -28,7 +55,6 @@ echo $(( $(date +%s) - 10 )) > "$work/root/var/lib/hearth/pause"
 out=$(HEARTH_ROOT="$work/root" python3 "$work/root/usr/local/lib/hearth/authkeys.py")
 [ -n "$out" ] || { echo "authkeys stayed blocked after the pause expired"; exit 1; }
 echo "authkeys pause ok"
-lib="$work/root/usr/local/lib/hearth"
 touch "$lib/previous-tree"
 printf 'replacement-token\n' > "$work/replacement-token"
 if bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" \
@@ -50,12 +76,9 @@ for f in cresset.json cresset-token cresset.json.old cresset-token.old; do
 done
 echo "rollback restored the previous Cresset settings"
 
-mkdir -p "$work/payload/src"
-cp -r "$here/src/hearth" "$here/src/authkeys.py" "$work/payload/src/"
-cp -r "$here/installer" "$here/vendor" "$work/payload/"
-printf 'def invalid syntax\n' > "$work/payload/src/hearthd.py"
+printf 'def invalid syntax\n' > "$payload/src/hearthd.py"
 if bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" \
-    --payload "$work/payload" >"$work/stage.log" 2>&1; then
+    --payload "$payload" >"$work/stage.log" 2>&1; then
     echo "install unexpectedly accepted a broken helper"
     exit 1
 fi

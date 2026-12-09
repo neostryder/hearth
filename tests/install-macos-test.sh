@@ -51,6 +51,44 @@ for key in key invalid.pub multiple.pub private-marker.pub; do
 done
 echo "macOS installer input validation checks passed"
 
+payload="$work/payload"
+mkdir "$payload"
+cp -R "$here/src" "$here/installer" "$here/vendor" "$here/hermes-skill" "$payload/"
+mkdir "$payload/src/hearth/test-data" "$payload/hermes-skill/hearth/test-data"
+touch "$payload/src/hearth/test-data/fixture" "$payload/hermes-skill/hearth/test-data/fixture"
+find "$payload" -type d -exec chmod 700 {} +
+find "$payload" -type f -exec chmod 600 {} +
+
+check_package() {
+    local lib="$1" bad_modes import_cli
+    bad_modes=$(find "$lib/hearth" \( -type d ! -perm 755 -o -type f ! -perm 644 \) -print)
+    [ -z "$bad_modes" ] || { printf 'wrong package modes:\n%s\n' "$bad_modes"; exit 1; }
+    python3 - "$lib" <<'PY'
+import stat, sys
+from pathlib import Path
+
+lib = Path(sys.argv[1])
+for path in (lib, lib / "hearthd.py", lib / "authkeys.py"):
+    assert stat.S_IMODE(path.stat().st_mode) == 0o755, path
+assert stat.S_IMODE((lib / "cresset_notify.py").stat().st_mode) == 0o644
+PY
+    echo "restricted payload package modes passed"
+    import_cli='import os, sys; assert os.geteuid() != 0; sys.path.insert(0, sys.argv[1]); from hearth import cli'
+    if [ "$(id -u)" -ne 0 ]; then
+        python3 -I -B -c "$import_cli" "$lib"
+    elif command -v runuser >/dev/null && id nobody >/dev/null 2>&1; then
+        chmod o+x "$work"
+        runuser -u nobody -- python3 -I -B -c "$import_cli" "$lib"
+    elif [ "$(uname -s)" = Darwin ] && id nobody >/dev/null 2>&1; then
+        chmod o+x "$work"
+        sudo -n -u nobody -- /usr/bin/python3 -I -B -c "$import_cli" "$lib"
+    else
+        echo "SKIP: unprivileged CLI import requires an available nobody account and runner"
+        return
+    fi
+    echo "unprivileged CLI import passed"
+}
+
 (
     eval "$(sed -n '/^queue_desktop() {$/,/^}$/p' "$installer")"
     primary_user="$user"
@@ -207,6 +245,13 @@ launchctl() {
     case "$1" in print|list) return 1 ;; print-disabled|enable|disable|bootstrap|bootout) ;; *) return 1 ;; esac
 }
 install() {
+    case "${@: -1}" in
+        "$TEST_ROOT/Library/LaunchDaemons/"*.plist)
+            if [ -z "$prefix" ]; then
+                [ "$#" -eq 8 ] && [ "$1 $2 $3 $4 $5 $6" = '-m 644 -o root -g wheel' ] || return 1
+            fi
+            ;;
+    esac
     local args=()
     while [ "$#" -gt 0 ]; do
         case "$1" in -o|-g) shift ;; *) args+=("$1") ;; esac
@@ -230,7 +275,7 @@ sudo() {
         shift 2
         case "$1" in
             mkdir) mkdir -p "$TEST_ROOT$3" ;;
-            tar) tar -xf - -C "$TEST_ROOT$5" ;;
+            tar) tar "$2" "$3" "$4" "$TEST_ROOT$5" ;;
             rm) command rm "${@:2}" ;;
             bash) [[ "$*" = *'--non-interactive' ]] && echo 'standard Hermes install' >> "$TEST_LOG" ;;
             shim_python) shift; HOME="$TEST_ROOT/Users/standard" shim_python "$@" ;;
@@ -315,8 +360,10 @@ echo "macOS Homebrew owner selection checks passed"
     export TEST_ROOT="$work/standard" TEST_LOG="$work/accounts.log" TEST_PREFIX_OWNER=owner
     export BASH_ENV="$work/darwin-shims.sh" SUDO_USER=caller
     run_darwin() {
-        bash "$work/darwin-installer.sh" --payload "$here" --user standard --device testbox "$@"
+        bash "$work/darwin-installer.sh" --payload "$payload" --user standard --device testbox "$@"
     }
+    TEST_ROOT= run_darwin --prefix "$work/shim-prefix" > "$work/shim-prefix.log"
+    check_package "$work/shim-prefix/usr/local/lib/hearth"
     run_darwin --wireguard-config "$work/wg.conf" --minimax-key-file "$work/input" > "$work/standard.log"
     for expected in 'caller Homebrew install' 'caller trust brew' 'caller install wireguard-tools' \
         'caller trust bash' 'caller install --cask cloudflare-warp' 'standard Hermes install' \
@@ -326,13 +373,20 @@ echo "macOS Homebrew owner selection checks passed"
     grep -qF '"brew_user": "caller"' "$TEST_ROOT/etc/hearth/config.json"
     [ -f "$TEST_ROOT/Users/standard/.hermes/skills/devops/hearth/SKILL.md" ]
     python3 - "$TEST_ROOT" "$work/input" <<'PY'
-import json, plistlib, sys
+import json, plistlib, stat, sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
 home = root / "Users/standard"
 assert (home / ".hermes/.env").read_text() == "MINIMAX_API_KEY=" + Path(sys.argv[2]).read_text()
 jobs = root / "Library/LaunchDaemons"
+for job in jobs.glob("*.plist"):
+    assert stat.S_IMODE(job.stat().st_mode) == 0o644, job
+skill = home / ".hermes/skills/devops/hearth"
+for path in (skill, skill / "test-data"):
+    assert stat.S_IMODE(path.stat().st_mode) == 0o755, path
+for path in (skill / "SKILL.md", skill / "test-data/fixture"):
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644, path
 build = plistlib.loads((jobs / "com.hearth.hermes-desktop-build.plist").read_bytes())
 assert build["UserName"] == "standard"
 assert build["WorkingDirectory"] == build["EnvironmentVariables"]["HOME"] == "/Users/standard"
@@ -471,7 +525,7 @@ fi
 mkdir -p "$root/usr/local/lib" "$root/usr/local/bin"
 chmod 775 "$root/usr/local/lib" "$root/usr/local/bin"
 out=$(bash "$installer" --prefix "$root" --user "$user" --device testbox \
-    --ssh-admin-key "$work/key.pub" --owner-approval-only \
+    --payload "$payload" --ssh-admin-key "$work/key.pub" --owner-approval-only \
     --cresset-url https://example.test --cresset-token-file "$work/input" \
     --warp-org testteam --warp-client-id test.access --warp-secret-file "$work/input" \
     --wireguard-config "$work/wg.conf")
@@ -479,11 +533,12 @@ case "$out" in *"test value"*) echo "the installer printed a secret"; exit 1 ;; 
 case "$out" in *"skipping the Hermes Desktop build"*) ;; *) exit 1 ;; esac
 [ -x "$root/usr/local/bin/hearth" ]
 [ -f "$lib/hearthd.py" ]
+check_package "$lib"
 [ "$(stat -f %Lp "$root/usr/local/lib")" = 775 ]
 [ "$(stat -f %Lp "$root/usr/local/bin")" = 775 ]
 [ "$(stat -f %Lp "$root/var/db/hearth/sock")" = 750 ]
 for plist in helper poll maintenance wireguard; do
-    [ -f "$root/Library/LaunchDaemons/com.hearth.$plist.plist" ]
+    [ "$(stat -f %Lp "$root/Library/LaunchDaemons/com.hearth.$plist.plist")" = 644 ]
 done
 mdm="$root/Library/Managed Preferences/com.cloudflare.warp.plist"
 for private in "$etc/cresset-token" "$etc/cresset.json" "$mdm" "$root/usr/local/etc/wireguard/hearth.conf"; do
@@ -504,13 +559,10 @@ HEARTH_ROOT="$root" python3 -B "$lib/authkeys.py" | cmp -s - "$work/key.pub"
 printf '0\n' > "$root/var/db/hearth/pause"
 [ -z "$(HEARTH_ROOT="$root" python3 -B "$lib/authkeys.py")" ]
 
-mkdir -p "$work/payload/src"
-cp -R "$here/src/hearth" "$here/src/authkeys.py" "$work/payload/src/"
-cp -R "$here/installer" "$here/vendor" "$here/hermes-skill" "$work/payload/"
-printf 'def invalid syntax\n' > "$work/payload/src/hearthd.py"
+printf 'def invalid syntax\n' > "$payload/src/hearthd.py"
 touch "$lib/previous-tree"
 if bash "$installer" --prefix "$root" --user "$user" --device testbox \
-    --payload "$work/payload" >"$work/stage.log" 2>&1; then
+    --payload "$payload" >"$work/stage.log" 2>&1; then
     echo "the installer accepted a broken helper"
     exit 1
 fi

@@ -406,17 +406,17 @@ deploy_job() {
     local source="$1" enabled="$2" label
     label=$(basename "$source" .plist)
     save_file "$units/$label.plist"
-    if [ -z "$prefix" ]; then
-        save_job "$label"
+    if [ -n "$prefix" ]; then
+        install -m 644 "$source" "$units/$label.plist"
+        return
     fi
-    install -m 644 "$source" "$units/$label.plist"
-    if [ -z "$prefix" ]; then
-        if [ "$enabled" -eq 1 ]; then
-            launchctl enable "system/$label"
-            launchctl bootstrap system "$units/$label.plist"
-        else
-            launchctl disable "system/$label"
-        fi
+    save_job "$label"
+    install -m 644 -o root -g wheel "$source" "$units/$label.plist"
+    if [ "$enabled" -eq 1 ]; then
+        launchctl enable "system/$label"
+        launchctl bootstrap system "$units/$label.plist"
+    else
+        launchctl disable "system/$label"
     fi
 }
 
@@ -433,6 +433,8 @@ stage=$(mktemp -d "$lib.new.XXXXXXXX")
 chmod 755 "$stage"
 cp -R "$payload/src/hearth" "$stage/hearth"
 find "$stage/hearth" -name '__pycache__' -prune -exec rm -rf {} '+'
+find "$stage/hearth" -type d -exec chmod 755 {} '+'
+find "$stage/hearth" -type f -exec chmod 644 {} '+'
 install -m 755 "$payload/src/hearthd.py" "$stage/hearthd.py"
 install -m 755 "$payload/src/authkeys.py" "$stage/authkeys.py"
 install -m 644 "$payload/vendor/cresset_notify.py" "$stage/cresset_notify.py"
@@ -655,8 +657,13 @@ with open(sys.argv[1], encoding="utf-8") as handle:
     sys.exit(not skill_supports(handle.read(), "macos"))
 ' "$skill_dir/SKILL.md"; then
         skill_dest="$user_home/.hermes/skills/devops/$(basename "$skill_dir")"
+        skill_stage="$rollback/skill"
+        cp -R "${skill_dir%/}" "$skill_stage"
+        find "$skill_stage" -type d -exec chmod 755 {} '+'
+        find "$skill_stage" -type f -exec chmod 644 {} '+'
         as_primary mkdir -p "$skill_dest"
-        tar -cf - -C "$skill_dir" . | as_primary tar -xf - -C "$skill_dest"
+        tar -cf - -C "$skill_stage" . | as_primary tar -xpf - -C "$skill_dest"
+        rm -rf "$skill_stage"
     fi
 done
 
