@@ -267,6 +267,10 @@ shim_python() {
     fi
 }
 sudo() {
+    if [ "$(find . -prune -perm -001 -print)" != . ]; then
+        echo 'sudo inherited a directory that another user cannot search' >&2
+        return 1
+    fi
     [ "$1 $2 $4 $5" = '-n -u -H env' ] || return 1
     local account="$3" brew_bin
     shift 5
@@ -364,12 +368,18 @@ echo "macOS Homebrew owner selection checks passed"
     }
     TEST_ROOT= run_darwin --prefix "$work/shim-prefix" > "$work/shim-prefix.log"
     check_package "$work/shim-prefix/usr/local/lib/hearth"
-    run_darwin --wireguard-config "$work/wg.conf" --minimax-key-file "$work/input" > "$work/standard.log"
+    (
+        cd "$payload"
+        [ -O . ] && [ "$(find . -prune -perm 700 -print)" = . ] || exit 1
+        run_darwin --payload . --wireguard-config ../wg.conf --minimax-key-file ../input \
+            --cresset-url https://example.test --cresset-token-file ../input > "$work/standard.log"
+    )
     for expected in 'caller Homebrew install' 'caller trust brew' 'caller install wireguard-tools' \
         'caller trust bash' 'caller install --cask cloudflare-warp' 'standard Hermes install' \
         'standard hermes config set model.provider minimax' 'standard hermes config set model.default MiniMax-M4'; do
         grep -qxF "$expected" "$TEST_LOG"
     done
+    cmp -s "$TEST_ROOT/etc/hearth/cresset-token" "$work/input"
     grep -qF '"brew_user": "caller"' "$TEST_ROOT/etc/hearth/config.json"
     [ -f "$TEST_ROOT/Users/standard/.hermes/skills/devops/hearth/SKILL.md" ]
     python3 - "$TEST_ROOT" "$work/input" <<'PY'
@@ -468,8 +478,11 @@ case "$*" in
 esac
 EOF
     chmod +x "$resources/warp-cli"
-    run_darwin --no-hermes --ssh-admin-key "$work/key.pub" \
-        --warp-org testteam --warp-client-id test.access --warp-secret-file "$work/input" > "$work/admin-first.log" 2>&1
+    (
+        cd "$payload"
+        run_darwin --payload . --no-hermes --ssh-admin-key ../key.pub \
+            --warp-org testteam --warp-client-id test.access --warp-secret-file ../input > "$work/admin-first.log" 2>&1
+    )
     [ "$(grep -cF 'warning: could not add hearth-admin' "$work/admin-first.log")" -eq 1 ]
     grep -qxF -- '-- done' "$work/admin-first.log"
     grep -qxF -- '-- warp-cli registration show | Organization: testteam' "$work/admin-first.log"

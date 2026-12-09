@@ -16,9 +16,12 @@ mkdir "$payload/src/hearth/test-data"
 touch "$payload/src/hearth/test-data/fixture"
 find "$payload" -type d -exec chmod 700 {} +
 find "$payload" -type f -exec chmod 600 {} +
-bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" --device testbox \
-    --payload "$payload" --ssh-admin-key "$work/key.pub" \
-    --cresset-url https://old.example --cresset-token-file "$work/initial-token"
+(
+    cd "$payload"
+    bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" --device testbox \
+        --payload . --ssh-admin-key ../key.pub \
+        --cresset-url https://old.example --cresset-token-file ../initial-token
+)
 etc="$work/root/etc/hearth"
 lib="$work/root/usr/local/lib/hearth"
 cp "$etc/cresset.json" "$work/initial.json"
@@ -76,6 +79,52 @@ for f in cresset.json cresset-token cresset.json.old cresset-token.old; do
 done
 echo "rollback restored the previous Cresset settings"
 
+sed -E \
+    -e 's@^(lib|bin|etc|var|logdir|units|mdm_dir)="\$prefix@\1="$TEST_ROOT$prefix@' \
+    -e 's|^/usr/local/bin/hearth ping$|test -x "$bin/hearth"|' \
+    "$here/installer/install-linux.sh" > "$work/linux-installer.sh"
+cat > "$work/linux-shims.sh" <<'EOF'
+id() {
+    if [ "$1" = -u ]; then echo 0; else command id "$@"; fi
+}
+getent() {
+    case "$1:$2" in
+        group:hearth) ;;
+        passwd:"$TEST_USER") printf '%s:x:1000:1000::%s:/bin/bash\n' "$TEST_USER" "$TEST_HOME" ;;
+        *) return 1 ;;
+    esac
+}
+usermod() { :; }
+systemctl() { [ "$1" != is-active ]; }
+systemd-run() { [[ " $* " = *' --working-directory=/ '* ]]; }
+runuser() {
+    if [ "$(find . -prune -perm -001 -print)" != . ]; then
+        echo 'runuser inherited a directory that another user cannot search' >&2
+        return 1
+    fi
+    [ "$1 $2 $3" = "-u $TEST_USER --" ] || return 1
+    shift 3
+    case "$1:$3" in
+        bash:*) [[ "$3" = *'--non-interactive' ]] ;;
+        env:bash) [[ "$5" = *'hermes config set model.default MiniMax-M4'* ]] ;;
+        install:*|env:python3) "$@" ;;
+        *) return 1 ;;
+    esac
+}
+EOF
+mkdir -p "$work/linux/etc/systemd/system"
+(
+    cd "$payload"
+    [ "$(stat -c '%a:%u' .)" = "700:$(id -u)" ] || exit 1
+    BASH_ENV="$work/linux-shims.sh" TEST_ROOT="$work/linux" TEST_USER="$(id -un)" TEST_HOME="$work/home" \
+        bash "$work/linux-installer.sh" --user "$(id -un)" --device testbox --payload . \
+        --no-warp --minimax-key-file ../initial-token > "$work/linux.log"
+)
+grep -qxF -- '-- done' "$work/linux.log"
+[ -f "$work/home/.hermes/skills/devops/hearth/SKILL.md" ]
+printf 'MINIMAX_API_KEY=%s\n' "$(cat "$work/initial-token")" | cmp -s - "$work/home/.hermes/.env"
+echo "Linux installer ran user commands from a searchable directory"
+
 printf 'def invalid syntax\n' > "$payload/src/hearthd.py"
 if bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" \
     --payload "$payload" >"$work/stage.log" 2>&1; then
@@ -99,7 +148,11 @@ bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)"
 echo "rerun accepts the installed token file"
 printf 'test-warp-secret-value
 ' > "$work/warp-secret"
-out=$(bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)"     --warp-org testteam --warp-client-id test.access --warp-secret-file "$work/warp-secret" 2>&1)
+out=$(
+    cd "$payload"
+    bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" \
+        --warp-org testteam --warp-client-id test.access --warp-secret-file ../warp-secret 2>&1
+)
 mdm="$work/root/var/lib/cloudflare-warp/mdm.xml"
 grep -q '<key>organization</key><string>testteam</string>' "$mdm" || { echo "WARP enrollment missing"; exit 1; }
 grep -q 'test-warp-secret-value' "$mdm" || { echo "WARP secret missing from the enrollment file"; exit 1; }

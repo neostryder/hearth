@@ -3,8 +3,7 @@ set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 022
 
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-payload="$here"
+payload=$(dirname "${BASH_SOURCE[0]}")/..
 prefix=""
 device=$(hostname -s 2>/dev/null || echo device)
 primary_user=""
@@ -73,6 +72,13 @@ while [ $# -gt 0 ]; do
         --prefix) prefix="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+for path_var in payload cresset_token_file admin_key minimax_key_file warp_secret_file wireguard_config; do
+    case "${!path_var}" in
+        ""|/*) ;;
+        *) printf -v "$path_var" '%s/%s' "$PWD" "${!path_var}" ;;
     esac
 done
 
@@ -216,13 +222,13 @@ select_brew_user() {
     fi
 }
 
-as_primary() {
-    sudo -n -u "$primary_user" -H env HOME="$user_home" PATH="$user_path" "$@"
-}
+as_primary() (
+    cd / && sudo -n -u "$primary_user" -H env HOME="$user_home" PATH="$user_path" "$@"
+)
 
-as_brew() {
-    sudo -n -u "$brew_user" -H env PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@"
-}
+as_brew() (
+    cd / && sudo -n -u "$brew_user" -H env PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@"
+)
 
 require_trusted_paths() {
     # These paths hold code or configuration that a system job uses as root.

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-payload="$here"
+payload=$(dirname "${BASH_SOURCE[0]}")/..
 prefix=""
 device=$(hostname -s 2>/dev/null || echo device)
 primary_user=""
@@ -62,6 +61,13 @@ while [ $# -gt 0 ]; do
         --prefix) prefix="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+for path_var in payload cresset_token_file admin_key minimax_key_file warp_secret_file; do
+    case "${!path_var}" in
+        ""|/*) ;;
+        *) printf -v "$path_var" '%s/%s' "$PWD" "${!path_var}" ;;
     esac
 done
 
@@ -320,11 +326,15 @@ EOF
     fi
 fi
 
+as_primary() (
+    cd / && runuser -u "$primary_user" -- "$@"
+)
+
 skills_root="$(getent passwd "$primary_user" | cut -d: -f6)/.hermes/skills/devops"
 say "adding the Hermes skills"
 for skill_dir in "$payload"/hermes-skill/*/; do
     skill_name=$(basename "$skill_dir")
-    runuser -u "$primary_user" -- install -d -m 755 "$skills_root/$skill_name"
+    as_primary install -d -m 755 "$skills_root/$skill_name"
     install -m 644 -o "$primary_user" -g "$(id -gn "$primary_user")" "$skill_dir/SKILL.md" "$skills_root/$skill_name/SKILL.md"
 done
 
@@ -358,11 +368,11 @@ fi
 
 if [ "$install_hermes" -eq 1 ]; then
     say "installing Hermes for $primary_user with the upstream installer"
-    runuser -u "$primary_user" -- bash -c "cd \"\$HOME\" && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- --non-interactive"
+    as_primary bash -c 'cd "$HOME" && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- --non-interactive'
     if [ -n "$minimax_key_file" ]; then
         say "making MiniMax-M4 the Hermes default for $primary_user"
         user_home=$(getent passwd "$primary_user" | cut -d: -f6)
-        runuser -u "$primary_user" -- env HOME="$user_home" python3 -c '
+        as_primary env HOME="$user_home" python3 -c '
 import os, re, sys
 key = sys.stdin.read().strip()
 path = os.path.join(os.environ["HOME"], ".hermes", ".env")
@@ -380,7 +390,7 @@ with os.fdopen(fd, "w", encoding="utf-8") as handle:
     handle.write("\n".join(lines) + "\n")
 os.chmod(path, 0o600)
 ' < "$minimax_key_file"
-        runuser -u "$primary_user" -- env HOME="$user_home" bash -lc 'cd "$HOME" && hermes config set model.provider minimax && hermes config set model.default MiniMax-M4'
+        as_primary env HOME="$user_home" bash -lc 'cd "$HOME" && hermes config set model.provider minimax && hermes config set model.default MiniMax-M4'
     fi
     # Hermes Desktop is part of every install. Its build is heavy, so it runs after the install at the
     # lowest CPU and disk priority and waits until no Steam game is running. Progress: ~/.hermes/logs/desktop-build.log
@@ -391,7 +401,7 @@ os.chmod(path, 0o600)
         if systemctl is-active --quiet "$unit.service"; then
             say "a Hermes Desktop build is already queued"
         else
-            systemd-run --unit="$unit" --uid="$primary_user" --nice=19 -p CPUWeight=10 -p IOSchedulingClass=idle                 -p TimeoutStartSec=infinity --description="Build Hermes Desktop once no game is running"                 bash -lc 'until ! pgrep -f "reaper SteamLaunch [A]ppId=" >/dev/null; do sleep 300; done; cd "$HOME"; mkdir -p .hermes/logs; echo "start $(date)" >> .hermes/logs/desktop-build.log; hermes desktop --build-only >> .hermes/logs/desktop-build.log 2>&1; echo "exit $? $(date)" >> .hermes/logs/desktop-build.log' >/dev/null
+            systemd-run --unit="$unit" --uid="$primary_user" --working-directory=/ --nice=19 -p CPUWeight=10 -p IOSchedulingClass=idle                 -p TimeoutStartSec=infinity --description="Build Hermes Desktop once no game is running"                 bash -lc 'until ! pgrep -f "reaper SteamLaunch [A]ppId=" >/dev/null; do sleep 300; done; cd "$HOME"; mkdir -p .hermes/logs; echo "start $(date)" >> .hermes/logs/desktop-build.log; hermes desktop --build-only >> .hermes/logs/desktop-build.log 2>&1; echo "exit $? $(date)" >> .hermes/logs/desktop-build.log' >/dev/null
         fi
     else
         say "skipping the Hermes Desktop build (no systemd here); run: hermes desktop --build-only"
