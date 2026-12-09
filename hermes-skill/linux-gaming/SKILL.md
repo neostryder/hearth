@@ -47,11 +47,11 @@ Do these only when no game is running, and say what you are doing before you do 
 
 - On Bazzite and similar systems the base system is read-only. There is no ordinary `dnf` or `apt`. Apps come from Flatpak (`install.flatpak`); system packages layer on with `install.package` and need a restart to take effect; tools for the person's account only can come from Homebrew or a container.
 - Operating system updates download in the background and apply at the next restart. They never need to interrupt a game, so wait for the game to end.
-- A bad update can be rolled back with `rpm-ostree rollback`, which needs Aaron's approval through `run`.
+- A bad update can be rolled back with `rpm-ostree rollback`, which needs the administrator's approval through `run`.
 
 ## Do not
 
 - Do not change driver, kernel, or boot settings.
-- Do not stop, restart, or reconfigure other services running on the computer unless the `this-computer` skill says it is yours to touch.
+- Do not stop, restart, or reconfigure other services running on the computer.
 - Do not try several fixes at once. A fix that cannot be separated from the others teaches nothing.
 - Do not promise the problem is solved after one good run. Crashes that happen once a day need several days of evidence.
