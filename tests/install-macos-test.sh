@@ -89,6 +89,211 @@ PY
 )
 echo "Hermes Desktop job writes a completion status on success and failure"
 
+sed -E \
+    -e 's@^(lib|bin|etc|var|logdir|units|wg_dir)="\$prefix@\1="$TEST_ROOT$prefix@' \
+    -e 's|/opt/homebrew|$TEST_ROOT/opt/homebrew|g' \
+    -e 's|/usr/local/Homebrew|$TEST_ROOT/usr/local/Homebrew|g' \
+    -e 's|brew_bin=/usr/local/bin|brew_bin="$TEST_ROOT/usr/local/bin"|' \
+    -e 's|^python3=/usr/bin/python3$|python3=shim_python|' \
+    -e 's|warp_app="/Applications|warp_app="$TEST_ROOT/Applications|' \
+    -e 's|^"\$bin/hearth" ping$|test -x "$bin/hearth"|' \
+    "$installer" > "$work/darwin-installer.sh"
+cat > "$work/darwin-shims.sh" <<'EOF'
+uname() {
+    case "$1" in -s) echo Darwin ;; -m) echo "${TEST_ARCH:-arm64}" ;; *) return 1 ;; esac
+}
+id() {
+    case "${2-}:$1" in
+        :-u|root:-u) echo 0 ;;
+        standard:-u) echo 501 ;;
+        caller:-u) echo 502 ;;
+        owner:-u) echo 503 ;;
+        standard:-gn) echo staff ;;
+        *) return 1 ;;
+    esac
+}
+dscl() {
+    case "$3:${4-}" in
+        /Users/standard:NFSHomeDirectory) echo 'NFSHomeDirectory: /Users/standard' ;;
+        /Users/standard:UniqueID|/Users/caller:UniqueID|/Users/owner:UniqueID|/Groups/hearth:) ;;
+        *) return 1 ;;
+    esac
+}
+dseditgroup() {
+    case "$2:$4" in
+        checkmember:owner|checkmember:caller) echo "yes $4 is a member of admin" ;;
+        checkmember:standard) echo 'no standard is not a member of admin' ;;
+        edit:standard) ;;
+        *) return 1 ;;
+    esac
+}
+stat() {
+    [ "$1 $2 $3" = '-L -f %Su' ] && [ -e "$4" ] && printf '%s\n' "$TEST_PREFIX_OWNER"
+}
+chown() { :; }
+launchctl() {
+    case "$1" in print|list) return 1 ;; print-disabled|enable|disable|bootstrap|bootout) ;; *) return 1 ;; esac
+}
+install() {
+    local args=()
+    while [ "$#" -gt 0 ]; do
+        case "$1" in -o|-g) shift ;; *) args+=("$1") ;; esac
+        shift
+    done
+    command install "${args[@]}"
+}
+shim_python() {
+    if [ "$1" = -s ] && [ "$2" = - ]; then
+        grep -q 'getgrnam("admin")'
+    else
+        /usr/bin/python3 "$@"
+    fi
+}
+sudo() {
+    [ "$1 $2 $4 $5" = '-n -u -H env' ] || return 1
+    local account="$3" brew_bin
+    shift 5
+    if [ "$account" = standard ]; then
+        [ "$1" = HOME=/Users/standard ] && [[ "$2" = PATH=*:*/Users/standard/.local/bin:* ]] || return 1
+        shift 2
+        case "$1" in
+            mkdir) mkdir -p "$TEST_ROOT$3" ;;
+            tar) tar -xf - -C "$TEST_ROOT$5" ;;
+            rm) command rm "${@:2}" ;;
+            bash) [[ "$*" = *'--non-interactive' ]] && echo 'standard Hermes install' >> "$TEST_LOG" ;;
+            shim_python) shift; HOME="$TEST_ROOT/Users/standard" shim_python "$@" ;;
+            hermes) echo "standard $*" >> "$TEST_LOG" ;;
+            sh) return 1 ;;
+            *) return 1 ;;
+        esac
+    else
+        [ "$account" = caller ] || [ "$account" = owner ] || return 1
+        [ "$1" = PATH=/usr/bin:/bin:/usr/sbin:/sbin ] || return 1
+        shift
+        case "$1" in
+            bash)
+                if [ "$(uname -m)" = arm64 ]; then
+                    [[ "$5" = */Homebrew/install/HEAD/install.sh ]] || return 1
+                    brew_bin="$TEST_ROOT/opt/homebrew/bin"
+                else
+                    [[ "$5" = */Homebrew/install/df3c25561*/install.sh ]] || return 1
+                    brew_bin="$TEST_ROOT/usr/local/bin"
+                    mkdir -p "$TEST_ROOT/usr/local/Homebrew"
+                fi
+                mkdir -p "$brew_bin"
+                touch "$brew_bin/brew"
+                chmod +x "$brew_bin/brew"
+                echo "$account Homebrew install" >> "$TEST_LOG"
+                ;;
+            shim_python)
+                shift
+                [ "$3" = --required ] || return 1
+                echo "$account trust $(basename "$4")" >> "$TEST_LOG"
+                shim_python "$@"
+                ;;
+            "$TEST_ROOT/opt/homebrew/bin/brew"|"$TEST_ROOT/usr/local/bin/brew")
+                echo "$account ${*:2}" >> "$TEST_LOG"
+                ;;
+            *) return 1 ;;
+        esac
+    fi
+}
+EOF
+(
+    . "$work/darwin-shims.sh"
+    eval "$(sed -n '/^is_admin() {$/,/^}$/p; /^select_brew_user() {$/,/^}$/p' "$work/darwin-installer.sh")"
+    TEST_ROOT="$work/owners"
+    mkdir -p "$TEST_ROOT/usr/local/bin"
+    while IFS='|' read -r existing TEST_PREFIX_OWNER SUDO_USER primary_user expected; do
+        brew_prefix="$TEST_ROOT/opt/homebrew"
+        brew="$brew_prefix/bin/brew"
+        case "$existing" in
+            silicon) mkdir -p "$brew_prefix" ;;
+            intel)
+                brew_prefix="$TEST_ROOT/usr/local/Homebrew"
+                brew="$TEST_ROOT/usr/local/bin/brew"
+                mkdir -p "$brew_prefix"
+                ;;
+            intel-brew)
+                brew_prefix="$TEST_ROOT/usr/local/Homebrew"
+                brew="$TEST_ROOT/usr/local/bin/brew"
+                touch "$brew"
+                ;;
+        esac
+        actual=$(select_brew_user || true)
+        [ "$actual" = "$expected" ]
+    done <<'EOF'
+missing||caller|standard|caller
+missing||caller|owner|caller
+missing|||owner|owner
+missing||unknown|owner|owner
+missing||standard|owner|owner
+missing||root|standard|
+missing||bad/name|standard|
+missing|||standard|
+intel-brew|owner|caller|standard|owner
+intel|caller|owner|standard|caller
+silicon|owner|caller|standard|owner
+silicon|root|caller|standard|
+EOF
+)
+echo "macOS Homebrew owner selection checks passed"
+
+(
+    export TEST_ROOT="$work/standard" TEST_LOG="$work/accounts.log" TEST_PREFIX_OWNER=owner
+    export BASH_ENV="$work/darwin-shims.sh" SUDO_USER=caller
+    run_darwin() {
+        bash "$work/darwin-installer.sh" --payload "$here" --user standard --device testbox "$@"
+    }
+    run_darwin --wireguard-config "$work/wg.conf" --minimax-key-file "$work/input" > "$work/standard.log"
+    for expected in 'caller Homebrew install' 'caller trust brew' 'caller install wireguard-tools' \
+        'caller trust bash' 'caller install --cask cloudflare-warp' 'standard Hermes install' \
+        'standard hermes config set model.provider minimax' 'standard hermes config set model.default MiniMax-M4'; do
+        grep -qxF "$expected" "$TEST_LOG"
+    done
+    grep -qF '"brew_user": "caller"' "$TEST_ROOT/etc/hearth/config.json"
+    [ -f "$TEST_ROOT/Users/standard/.hermes/skills/devops/hearth/SKILL.md" ]
+    python3 - "$TEST_ROOT" "$work/input" <<'PY'
+import json, plistlib, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+home = root / "Users/standard"
+assert (home / ".hermes/.env").read_text() == "MINIMAX_API_KEY=" + Path(sys.argv[2]).read_text()
+jobs = root / "Library/LaunchDaemons"
+build = plistlib.loads((jobs / "com.hearth.hermes-desktop-build.plist").read_bytes())
+assert build["UserName"] == "standard"
+assert build["WorkingDirectory"] == build["EnvironmentVariables"]["HOME"] == "/Users/standard"
+assert (root / "usr/local/etc/wireguard/hearth.conf").is_file()
+config = root / "etc/hearth/config.json"
+data = json.loads(config.read_text())
+config.write_text(json.dumps({**data, "custom": {"keep": True}}))
+PY
+    run_darwin --no-hermes --wireguard-config "$work/wg.conf" > "$work/standard-rerun.log"
+    grep -qxF 'owner trust brew' "$TEST_LOG"
+    grep -qxF 'owner install wireguard-tools' "$TEST_LOG"
+    grep -qxF 'owner install --cask cloudflare-warp' "$TEST_LOG"
+    grep -qF '"brew_user": "owner"' "$TEST_ROOT/etc/hearth/config.json"
+    grep -qF '"keep": true' "$TEST_ROOT/etc/hearth/config.json"
+    unset SUDO_USER
+    TEST_PREFIX_OWNER=root run_darwin --no-hermes > "$work/standard-no-owner.log"
+    ! grep -qF '"brew_user"' "$TEST_ROOT/etc/hearth/config.json"
+    [ "$(grep -cF 'running as root without SUDO_USER' "$work/standard-no-owner.log")" -eq 1 ]
+    [ "$(grep -cF 'skipping Homebrew steps' "$work/standard-no-owner.log")" -eq 1 ]
+    TEST_ROOT="$work/blocked"
+    if run_darwin --wireguard-config "$work/wg.conf" > "$work/blocked.log" 2>&1; then
+        echo "the macOS installer accepted WireGuard without a Homebrew owner"
+        exit 1
+    fi
+    grep -qF 'WireGuard needs wireguard-tools' "$work/blocked.log"
+    [ ! -e "$TEST_ROOT" ]
+    TEST_ROOT="$work/intel"
+    SUDO_USER=caller TEST_ARCH=x86_64 run_darwin --no-hermes --no-warp --wireguard-config "$work/wg.conf" > "$work/intel.log"
+    [ -x "$TEST_ROOT/usr/local/bin/brew" ]
+    grep -qF '"brew_user": "caller"' "$TEST_ROOT/etc/hearth/config.json"
+)
+echo "macOS standard user install and WireGuard preflight checks passed with Darwin shims"
+
 if [ "$(uname -s)" != Darwin ]; then
     echo "SKIP: macOS --prefix installation requires Darwin"
     exit 0

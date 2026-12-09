@@ -128,9 +128,47 @@ logdir="$prefix/var/log/hearth"
 units="$prefix/Library/LaunchDaemons"
 wg_dir="$prefix/usr/local/etc/wireguard"
 
+is_admin() {
+    local account="$1" uid
+    case "$account" in
+        ""|root|[!A-Za-z0-9]*|*[!A-Za-z0-9_.-]*) return 1 ;;
+    esac
+    dscl . -read "/Users/$account" UniqueID >/dev/null 2>&1 || return 1
+    uid=$(id -u "$account") && [ "$uid" -ne 0 ] || return 1
+    dseditgroup -o checkmember -m "$account" admin | grep -q '^yes '
+}
+
+select_brew_user() {
+    local owner uid path="$brew_prefix"
+    if [ ! -d "$path" ] && [ "$brew_prefix" = /usr/local/Homebrew ]; then
+        path="$brew"
+    fi
+    if [ -e "$path" ]; then
+        owner=$(stat -L -f %Su "$path") && uid=$(id -u "$owner") && [ "$uid" -ne 0 ] || return 1
+        printf '%s\n' "$owner"
+    elif is_admin "${SUDO_USER-}"; then
+        printf '%s\n' "$SUDO_USER"
+    elif is_admin "$primary_user"; then
+        printf '%s\n' "$primary_user"
+    fi
+}
+
+as_primary() {
+    sudo -n -u "$primary_user" -H env HOME="$user_home" PATH="$user_path" "$@"
+}
+
+as_brew() {
+    sudo -n -u "$brew_user" -H env PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@"
+}
+
 require_trusted_paths() {
     # These paths hold code or configuration that a system job uses as root.
-    "$python3" -s - "$@" <<'PY'
+    local runner=("$python3")
+    if [ "${1-}" = --brew ]; then
+        runner=(as_brew "$python3")
+        shift
+    fi
+    "${runner[@]}" -s - "$@" <<'PY'
 import grp, os, pwd, sys
 from pathlib import Path
 
@@ -167,6 +205,49 @@ install_shared_dirs() {
 if [ -z "$prefix" ]; then
     require_trusted_paths "$lib" "$bin" "$etc" "$var" "$logdir" "$units"
 fi
+
+brew_user=""
+if [ -z "$prefix" ]; then
+    user_home=$(dscl . -read "/Users/$primary_user" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
+    [ -n "$user_home" ] || fail "cannot find the primary user's home"
+    user_path="/opt/homebrew/bin:/usr/local/bin:$user_home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+    if [ -z "${SUDO_USER-}" ]; then
+        say "running as root without SUDO_USER"
+    fi
+    if [ "$(uname -m)" = arm64 ]; then
+        brew_prefix=/opt/homebrew
+        brew_bin="$brew_prefix/bin"
+        brew_installer=https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh
+    else
+        brew_prefix=/usr/local/Homebrew
+        brew_bin=/usr/local/bin
+        # Homebrew/install#1140 removed Intel macOS from the upstream installer.
+        brew_installer=https://raw.githubusercontent.com/Homebrew/install/df3c2556141c012eaba0453ede7a1bd4f05b824c/install.sh
+    fi
+    brew="$brew_bin/brew"
+    brew_user=$(select_brew_user || true)
+    brew_help="An administrator must set up Homebrew under their account, then rerun this installer through sudo."
+    if [ -z "$brew_user" ]; then
+        if [ -n "$wireguard_config" ]; then
+            fail "WireGuard needs wireguard-tools. $brew_help"
+        fi
+        say "skipping Homebrew steps. $brew_help"
+    elif [ -n "$wireguard_config" ]; then
+        is_admin "$brew_user" || fail "the system WireGuard job needs an administrator-owned Homebrew installation"
+        require_trusted_paths "$wg_dir" "$wg_dir/hearth.conf"
+        if [ ! -x "$brew" ]; then
+            say "installing Homebrew for WireGuard as $brew_user"
+            as_brew bash -c '
+                script=$(curl -fsSL "$1") && exec bash -c "$script"
+            ' bash "$brew_installer" || fail "set up Homebrew as $brew_user, then rerun with --wireguard-config"
+        fi
+        require_trusted_paths --brew --required "$brew"
+        as_brew "$brew" install wireguard-tools || fail "run brew install wireguard-tools as $brew_user, then rerun with --wireguard-config"
+        require_trusted_paths --brew --required "$brew_bin/bash" "$brew_bin/wg" "$brew_bin/wg-quick" "$brew_bin/wireguard-go"
+    fi
+fi
+
 install_shared_dirs "$(dirname "$lib")" "$bin" "$units"
 install -d -m 755 "$etc" "$var" "$logdir"
 install -d -m 700 "$etc/spool" "$var/requests"
@@ -310,18 +391,23 @@ PY
 
 say "writing configuration"
 save_file "$etc/config.json"
-"$python3" - "$etc/config.json" "$device" "$primary_user" <<'PY'
+"$python3" - "$etc/config.json" "$device" "$primary_user" "$brew_user" "$prefix" <<'PY'
 import json, sys
-path, device, user = sys.argv[1:4]
+path, device, user, brew_user, prefix = sys.argv[1:]
 try:
     with open(path, encoding="utf-8") as handle:
         config = json.load(handle)
 except FileNotFoundError:
     config = {"device": device, "sender": "hearth-" + device}
-if config.get("primary_user") != user:
-    config["primary_user"] = user
+updated = {**config, "primary_user": user}
+if not prefix:
+    if brew_user:
+        updated["brew_user"] = brew_user
+    else:
+        updated.pop("brew_user", None)
+if config != updated:
     with open(path, "w", encoding="utf-8") as handle:
-        json.dump(config, handle, indent=2)
+        json.dump(updated, handle, indent=2)
 PY
 
 if [ "$owner_approval_only" -eq 1 ]; then
@@ -414,13 +500,6 @@ if [ -n "$prefix" ]; then
     say "prefix install done, services untouched"
     exit 0
 fi
-
-user_home=$(dscl . -read "/Users/$primary_user" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
-[ -n "$user_home" ] || fail "cannot find the primary user's home"
-user_path="/opt/homebrew/bin:/usr/local/bin:$user_home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-as_primary() {
-    sudo -n -u "$primary_user" -H env HOME="$user_home" PATH="$user_path" "$@"
-}
 
 say "installing services"
 dscl . -read /Groups/hearth >/dev/null 2>&1 || dseditgroup -o create -q hearth
@@ -589,36 +668,15 @@ os.chmod(path, 0o600)
     queue_desktop
 fi
 
-find_brew() { PATH=/opt/homebrew/bin:/usr/local/bin command -v brew; }
-
 if [ -n "$wireguard_config" ]; then
-    brew=$(find_brew || true)
-    if [ -z "$brew" ]; then
-        if dsmemberutil checkmembership -U "$primary_user" -G admin | grep -q '^user is a member'; then
-            say "installing Homebrew for WireGuard"
-            as_primary env NONINTERACTIVE=1 bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh | bash' \
-                || say "Homebrew setup needs an administrator to run the Homebrew installer"
-            brew=$(find_brew || true)
-        fi
+    [ -d "$wg_dir" ] || install -d -m 700 -o root -g wheel "$wg_dir"
+    save_file "$wg_dir/hearth.conf"
+    if ! [ "$wireguard_config" -ef "$wg_dir/hearth.conf" ]; then
+        install -m 600 -o root -g wheel "$wireguard_config" "$wg_dir/hearth.conf"
     fi
-    if [ -z "$brew" ]; then
-        say "install Homebrew from https://brew.sh as an administrator, then rerun with --wireguard-config"
-    else
-        brew_bin=$(dirname "$brew")
-        require_trusted_paths "$brew" "$brew_bin" "$wg_dir" "$wg_dir/hearth.conf"
-        brew_owner=$(stat -L -f %Su "$brew")
-        dsmemberutil checkmembership -U "$brew_owner" -G admin | grep -q '^user is a member' \
-            || fail "the system WireGuard job needs an administrator-owned Homebrew installation"
-        sudo -n -u "$brew_owner" -H "$brew" install wireguard-tools
-        require_trusted_paths --required "$brew_bin/bash" "$brew_bin/wg" "$brew_bin/wg-quick" "$brew_bin/wireguard-go"
-        [ -d "$wg_dir" ] || install -d -m 700 -o root -g wheel "$wg_dir"
-        save_file "$wg_dir/hearth.conf"
-        if ! [ "$wireguard_config" -ef "$wg_dir/hearth.conf" ]; then
-            install -m 600 -o root -g wheel "$wireguard_config" "$wg_dir/hearth.conf"
-        fi
-        chmod 600 "$wg_dir/hearth.conf"
-        chown root:wheel "$wg_dir/hearth.conf"
-        "$python3" - "$payload/installer/launchd/com.hearth.wireguard.plist" "$rollback/com.hearth.wireguard.plist" "$brew_bin" <<'PY'
+    chmod 600 "$wg_dir/hearth.conf"
+    chown root:wheel "$wg_dir/hearth.conf"
+    "$python3" - "$payload/installer/launchd/com.hearth.wireguard.plist" "$rollback/com.hearth.wireguard.plist" "$brew_bin" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], "rb") as handle:
     job = plistlib.load(handle)
@@ -626,8 +684,7 @@ job["ProgramArguments"][-1] = sys.argv[3]
 with open(sys.argv[2], "wb") as handle:
     plistlib.dump(job, handle)
 PY
-        deploy_job "$rollback/com.hearth.wireguard.plist" 1
-    fi
+    deploy_job "$rollback/com.hearth.wireguard.plist" 1
 fi
 
 if [ "$install_warp" -eq 1 ]; then
@@ -635,9 +692,8 @@ if [ "$install_warp" -eq 1 ]; then
     warp_cli=$(as_primary sh -c 'command -v warp-cli' || true)
     if [ -n "$warp_cli" ] || [ -d "$warp_app" ]; then
         say "Cloudflare WARP is already installed"
-    else
-        brew=$(find_brew || true)
-        if [ -z "$brew" ] || ! as_primary "$brew" install --cask cloudflare-warp; then
+    elif [ -n "$brew_user" ]; then
+        if [ ! -x "$brew" ] || ! as_brew "$brew" install --cask cloudflare-warp; then
             say "download and install the Cloudflare One Client macOS package if this Mac supports it"
         fi
         warp_cli=$(as_primary sh -c 'command -v warp-cli' || true)

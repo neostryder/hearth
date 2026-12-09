@@ -30,7 +30,7 @@ def steps_for(action, args, config):
     if action == "run":
         return [["/bin/sh", "-c", args["command"]]]
     if system.IS_MAC:
-        return system.mac_steps(action, args, config.get("primary_user"))
+        return system.mac_steps(action, args, config)
     return system.linux_steps(action, args)
 
 
@@ -52,7 +52,10 @@ def execute(action, args, config, run=subprocess.run, busy=is_busy, paused=lambd
         return {"ok": False, "exit": None, "output": "", "reason": "busy", "lines": 0}
     steps = steps_for(action, args, config)
     if steps is None:
-        return {"ok": False, "exit": None, "output": "", "reason": "unsupported", "lines": 0}
+        message = ""
+        if system.IS_MAC and action in system.BREW_ACTIONS:
+            message = "This action needs Homebrew and a Homebrew owner."
+        return {"ok": False, "exit": None, "output": message, "reason": "unsupported", "lines": int(bool(message))}
     collected = []
     last = 0
     reason = None

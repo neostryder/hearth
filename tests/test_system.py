@@ -3,6 +3,7 @@ import socket
 import struct
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import sandbox  # noqa: E402
@@ -81,9 +82,54 @@ class SystemTests(unittest.TestCase):
             for is_mac, manager, expected in ((False, "rpm-ostree", linux), (True, brew, mac)):
                 with self.subTest(mac=is_mac, action=action), patch.object(system, "IS_MAC", is_mac), \
                         patch.object(system, "package_manager", return_value=manager), \
+                        patch.object(system, "user_uid", return_value=501), \
                         patch.object(system.shutil, "which", return_value="/usr/sbin/softwareupdate"), \
                         patch.object(system, "as_user", side_effect=lambda user, argv: ["as", user] + argv):
-                    self.assertEqual(actions.steps_for(action, args, {"primary_user": "test"}), expected)
+                    config = {"primary_user": "test", "brew_user": "test"}
+                    self.assertEqual(actions.steps_for(action, args, config), expected)
+
+    def test_brew_user_selection(self):
+        brew = "/opt/homebrew/bin/brew"
+        for overrides, prefix_uid, owner in (
+            ({"brew_user": "admin"}, 502, "admin"),
+            ({"brew_user": "admin"}, 501, "admin"),
+            ({}, 501, "standard"),
+            ({}, 502, None),
+            ({}, 0, None),
+            ({"brew_user": ""}, 501, None),
+            ({"brew_user": "root"}, 501, None),
+            ({"brew_user": "missing"}, 501, None),
+        ):
+            with self.subTest(overrides=overrides, prefix_uid=prefix_uid), \
+                    patch.object(system, "IS_MAC", True), \
+                    patch.object(system, "package_manager", return_value=brew), \
+                    patch.object(system, "user_uid", side_effect={"standard": 501, "admin": 502, "root": 0}.get), \
+                    patch.object(system.os, "stat", return_value=SimpleNamespace(st_uid=prefix_uid)), \
+                    patch.object(system, "as_user", side_effect=lambda user, argv: ["as", user] + argv):
+                config = {"primary_user": "standard", **overrides}
+                for action in system.BREW_ACTIONS:
+                    if owner:
+                        steps = actions.steps_for(action, {"name": "example"}, config)
+                        brew_steps = steps[1:] if action == "diag.updates" else steps
+                        self.assertTrue(brew_steps)
+                        self.assertTrue(all(step[:3] == ["as", owner, brew] for step in brew_steps))
+                    else:
+                        run = Mock()
+                        result = actions.execute(action, {"name": "example"}, config, run=run)
+                        self.assertEqual(result, {"ok": False, "exit": None, "reason": "unsupported",
+                                                  "output": "This action needs Homebrew and a Homebrew owner.", "lines": 1})
+                        run.assert_not_called()
+                self.assertEqual(actions.steps_for("update.hermes", {}, config),
+                                 [["as", "standard", "hermes", "update", "--no-backup", "--yes"]])
+
+    def test_legacy_intel_brew_owner(self):
+        brew = "/usr/local/bin/brew"
+        for has_prefix, path in ((True, "/usr/local/Homebrew"), (False, brew)):
+            with self.subTest(path=path), patch.object(system, "user_uid", return_value=501), \
+                    patch.object(system.os.path, "isdir", return_value=has_prefix), \
+                    patch.object(system.os, "stat", return_value=SimpleNamespace(st_uid=501)) as stat:
+                self.assertEqual(system.brew_user({"primary_user": "test"}, brew), "test")
+                stat.assert_called_once_with(path)
 
     def test_missing_mac_tools(self):
         with patch.object(system, "IS_MAC", True), patch.object(system.shutil, "which", return_value=None):

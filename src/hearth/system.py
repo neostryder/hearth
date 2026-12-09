@@ -1,4 +1,5 @@
 import os
+import platform
 import shutil
 import socket
 import struct
@@ -10,6 +11,7 @@ IS_WINDOWS = sys.platform == "win32"
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0
 BUSY_PROCESSES = ("zoom.us", "steam_osx") if IS_MAC else ("gamescope", "reaper", "zoom")
 MAC_PATH = "/opt/homebrew/bin:/usr/local/bin"
+BREW_ACTIONS = ("diag.updates", "update.brew", "install.brew", "install.package")
 GAMES_REPORT = (
     "cat /run/game-gate/status.json 2>/dev/null || echo 'No game helper is installed on this computer.'; "
     "ls -t /var/log/game-crash-reports 2>/dev/null | head -5"
@@ -73,11 +75,31 @@ def lock_file(fd):
 
 def package_manager():
     if IS_MAC:
-        return shutil.which("brew", path=MAC_PATH)
+        path = "/opt/homebrew/bin" if platform.machine() == "arm64" else "/usr/local/bin"
+        return shutil.which("brew", path=path)
     for name in ("rpm-ostree", "dnf", "apt-get"):
         if shutil.which(name):
             return name
     return None
+
+
+def brew_user(config, brew):
+    user = config.get("brew_user", config.get("primary_user"))
+    if not isinstance(user, str) or not user:
+        return None
+    uid = user_uid(user)
+    if not uid:
+        return None
+    if "brew_user" in config:
+        return user
+    if brew == "/opt/homebrew/bin/brew":
+        path = "/opt/homebrew"
+    else:
+        path = "/usr/local/Homebrew" if os.path.isdir("/usr/local/Homebrew") else brew
+    try:
+        return user if os.stat(path).st_uid == uid else None
+    except OSError:
+        return None
 
 
 def as_user(user, argv):
@@ -130,7 +152,7 @@ def linux_steps(action, args):
     return None
 
 
-def mac_steps(action, args, user):
+def mac_steps(action, args, config):
     if action == "diag.disk":
         return [["df", "-h"]]
     if action == "diag.journal":
@@ -140,24 +162,24 @@ def mac_steps(action, args, user):
         return [["ifconfig", "-a"], ["netstat", "-rn", "-f", "inet"], ["ping", "-c", "2", "-t", "2", "1.1.1.1"]]
     if action == "diag.services":
         return [["sh", "-c", "launchctl list | awk 'NR > 1 && $2 != 0'"]]
-    if action == "diag.updates":
-        found = [["softwareupdate", "--list"]]
-        brew = package_manager()
-        if brew and user:
-            found.append(as_user(user, [brew, "outdated"]))
-        return found
     if action == "diag.os":
         return [["sw_vers"], ["uname", "-r"]]
     if action == "diag.games":
         return [["printf", "%s\\n", "No game helper is installed on this Mac."]]
     if action == "update.os" and shutil.which("softwareupdate"):
         return [["softwareupdate", "--install", "--recommended"]]
-    if action in ("update.brew", "install.brew", "install.package") and user:
+    if action in BREW_ACTIONS:
         brew = package_manager()
-        if brew:
-            if action == "update.brew":
-                return [as_user(user, [brew, "update"]), as_user(user, [brew, "upgrade"])]
-            return [as_user(user, [brew, "install", args["name"]])]
+        if not brew:
+            return [["softwareupdate", "--list"]] if action == "diag.updates" else None
+        user = brew_user(config, brew)
+        if not user:
+            return None
+        if action == "diag.updates":
+            return [["softwareupdate", "--list"], as_user(user, [brew, "outdated"])]
+        if action == "update.brew":
+            return [as_user(user, [brew, "update"]), as_user(user, [brew, "upgrade"])]
+        return [as_user(user, [brew, "install", args["name"]])]
     return None
 
 
