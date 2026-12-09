@@ -31,8 +31,8 @@ usage: install-linux.sh [options]
   --enable-nightly         turn on the nightly maintenance timer
   --owner-approval-only    only the owner can approve a request (the person at the computer and Hermes cannot)
   --hermes                 install Hermes for that person with the upstream installer,
-                           then build Hermes Desktop at low priority once no game is running
-                           (this is the default; --no-hermes skips it)
+                           then build Hermes Desktop at low priority once reaper is not
+                           launching a Steam app (this is the default; --no-hermes skips it)
   --minimax-key-file F     file holding a MiniMax API key; makes MiniMax-M4 the Hermes default
   --warp-org NAME          Cloudflare Zero Trust team name for WARP
   --warp-client-id ID      Access service token client id used to enroll WARP without a login
@@ -409,17 +409,18 @@ os.chmod(path, 0o600)
 ' < "$minimax_key_file"
         as_primary env HOME="$user_home" bash -lc 'cd "$HOME" && hermes config set model.provider minimax && hermes config set model.default MiniMax-M4'
     fi
-    # Hermes Desktop is part of every install. Its build is heavy, so it runs after the install at the
-    # lowest CPU and disk priority and waits until no Steam game is running. Progress: ~/.hermes/logs/desktop-build.log
+    # Hermes Desktop is part of a normal install. Its build is heavy, so it runs after the install
+    # at nice 19 with idle I/O, and it waits until pgrep no longer sees reaper launching a Steam app.
+    # Progress: ~/.hermes/logs/desktop-build.log
     if [ -z "$prefix" ] && command -v systemd-run >/dev/null; then
-        say "queuing the Hermes Desktop build (low priority, waits for any game to finish)"
+        say "queuing the Hermes Desktop build (low priority, waits until reaper is not launching a Steam app)"
         unit=hearth-hermes-desktop-build
         systemctl reset-failed "$unit.service" 2>/dev/null || true
         if systemctl is-active --quiet "$unit.service"; then
             say "a Hermes Desktop build is already queued"
         else
             systemd-run --unit="$unit" --uid="$primary_user" --working-directory=/ --nice=19 -p CPUWeight=10 -p IOSchedulingClass=idle \
-                -p TimeoutStartSec=infinity --description="Build Hermes Desktop once no game is running" \
+                -p TimeoutStartSec=infinity --description="Build Hermes Desktop once reaper is not launching a Steam app" \
                 bash -lc 'until ! pgrep -f "reaper SteamLaunch [A]ppId=" >/dev/null; do sleep 300; done
                     cd "$HOME"; mkdir -p .hermes/logs
                     {
