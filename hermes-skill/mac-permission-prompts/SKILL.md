@@ -23,7 +23,7 @@ macOS asks the person before an app can see the screen, control the keyboard, re
 
 ## What is normal here
 
-- **Screen Recording and Accessibility for the remote support app (Splashtop).** Normal. They let the administrator see and use the screen when the person asks for help. Say yes, one time, when the person set it up with the administrator. If it appears out of the blue, ask first.
+- **Screen Recording and Accessibility for the remote support app the administrator installed.** Normal. They let the administrator see and use the screen when the person asks for help. Say yes, one time, when the person set it up with the administrator. If it appears out of the blue, ask first.
 - **Accessibility, Screen Recording, or Full Disk Access for Hermes or its helper tools.** Normal for the helper app the administrator installed, and only when the pop-up names Hermes or the tool by that name. They let the helper see the screen or reach files so it can do what the person asks. Explain it, and ask the administrator if the name looks different.
 - **Notifications for Hermes, Mail, Calendar, or Messages.** Harmless and the person's choice. Offer to keep them off for noisy apps.
 - **Files and Folders (Desktop, Documents, Downloads) for an app the person just opened on purpose.** Usually fine. Ask which app, and why it needs that folder.
