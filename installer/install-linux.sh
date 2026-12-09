@@ -32,7 +32,7 @@ usage: install-linux.sh [options]
   --hermes                 install Hermes for that person with the upstream installer,
                            then build Hermes Desktop at low priority once no game is running
                            (this is the default; --no-hermes skips it)
-  --minimax-key-file F     file holding a MiniMax API key; makes MiniMax-M3.1-Flash the Hermes default
+  --minimax-key-file F     file holding a MiniMax API key; makes MiniMax-M4 the Hermes default
   --warp-org NAME          Cloudflare Zero Trust team name for WARP
   --warp-client-id ID      Access service token client id used to enroll WARP without a login
   --warp-secret-file F     file holding that service token's client secret
@@ -358,7 +358,7 @@ if [ "$install_hermes" -eq 1 ]; then
     say "installing Hermes for $primary_user with the upstream installer"
     runuser -u "$primary_user" -- bash -c "cd \"\$HOME\" && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- --non-interactive"
     if [ -n "$minimax_key_file" ]; then
-        say "making MiniMax-M3.1-Flash the Hermes default for $primary_user"
+        say "making MiniMax-M4 the Hermes default for $primary_user"
         user_home=$(getent passwd "$primary_user" | cut -d: -f6)
         runuser -u "$primary_user" -- env HOME="$user_home" python3 -c '
 import os, re, sys
@@ -378,7 +378,7 @@ with os.fdopen(fd, "w", encoding="utf-8") as handle:
     handle.write("\n".join(lines) + "\n")
 os.chmod(path, 0o600)
 ' < "$minimax_key_file"
-        runuser -u "$primary_user" -- env HOME="$user_home" bash -lc 'cd "$HOME" && hermes config set model.provider minimax && hermes config set model.default MiniMax-M3.1-Flash'
+        runuser -u "$primary_user" -- env HOME="$user_home" bash -lc 'cd "$HOME" && hermes config set model.provider minimax && hermes config set model.default MiniMax-M4'
     fi
     # Hermes Desktop is part of every install. Its build is heavy, so it runs after the install at the
     # lowest CPU and disk priority and waits until no Steam game is running. Progress: ~/.hermes/logs/desktop-build.log
