@@ -128,14 +128,68 @@ logdir="$prefix/var/log/hearth"
 units="$prefix/Library/LaunchDaemons"
 wg_dir="$prefix/usr/local/etc/wireguard"
 
+directory_command() {
+    local probe=0 output status=0
+    if [ "$1" = --probe ]; then
+        probe=1
+        shift
+    fi
+    output=$("$@" 2>&1) || status=$?
+    if [ "$probe" -eq 1 ]; then
+        # dscl can report a missing key with exit status zero.
+        case "$output" in
+            'No such key:'*|*eDSAttributeNotFound*|*eDSAttributeDoesNotExist*|*eDSRecordNotFound*|*-14134*|*-14136*|*-14137*) return 1 ;;
+        esac
+    fi
+    if [ "$status" -eq 0 ]; then
+        [ -z "$output" ] || printf '%s\n' "$output"
+        return 0
+    fi
+    [ -z "$output" ] || printf '%s\n' "$output" >&2
+    if grep -Eqi 'eDSPermissionError|-14120|permission (denied|error)|operation not permitted|not authorized' <<< "$output"; then
+        printf '%s failed. On recent macOS the calling process usually lacks Full Disk Access or App Management in System Settings > Privacy & Security. Grant Terminal Full Disk Access, then run the same command from Terminal at the Mac.\n' "$*" >&2
+    fi
+    [ "$probe" -eq 0 ] || return 2
+    return "$status"
+}
+
+set_admin_attribute() {
+    local account=/Users/hearth-admin attribute="$1" value="${2-}" current status=0
+    current=$(directory_command --probe dscl . -read "$account" "$attribute") || status=$?
+    [ "$status" -le 1 ] || return "$status"
+    if [ "$status" -eq 0 ]; then
+        case "$current" in
+            "$attribute: "?*)
+                # Existing IDs may already own files or be bound to the directory record.
+                case "$attribute" in UniqueID|GeneratedUID) return 0 ;; esac
+                [ "$current" != "$attribute: $value" ] || return 0
+                ;;
+            "$attribute:"|"$attribute: ") ;;
+            *) echo "error: cannot read $attribute for hearth-admin" >&2; return 1 ;;
+        esac
+    fi
+    case "$attribute" in
+        UniqueID)
+            value=499
+            while id "$value" >/dev/null 2>&1; do
+                value=$((value - 1))
+                [ "$value" -ge 400 ] || fail "no unused system user ID for hearth-admin"
+            done
+            ;;
+        GeneratedUID) value=$(uuidgen) || return "$?" ;;
+        IsHidden) dscl . -create "$account" "$attribute" "$value" >/dev/null 2>&1; return "$?" ;;
+    esac
+    directory_command dscl . -create "$account" "$attribute" "$value"
+}
+
 is_admin() {
     local account="$1" uid
     case "$account" in
         ""|root|[!A-Za-z0-9]*|*[!A-Za-z0-9_.-]*) return 1 ;;
     esac
-    dscl . -read "/Users/$account" UniqueID >/dev/null 2>&1 || return 1
+    directory_command --probe dscl . -read "/Users/$account" UniqueID >/dev/null || return 1
     uid=$(id -u "$account") && [ "$uid" -ne 0 ] || return 1
-    dseditgroup -o checkmember -m "$account" admin | grep -q '^yes '
+    directory_command dseditgroup -o checkmember -m "$account" admin | grep -q '^yes '
 }
 
 select_brew_user() {
@@ -208,7 +262,7 @@ fi
 
 brew_user=""
 if [ -z "$prefix" ]; then
-    user_home=$(dscl . -read "/Users/$primary_user" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
+    user_home=$(directory_command dscl . -read "/Users/$primary_user" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
     [ -n "$user_home" ] || fail "cannot find the primary user's home"
     user_path="/opt/homebrew/bin:/usr/local/bin:$user_home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -466,6 +520,8 @@ if [ -n "$admin_key" ]; then
 fi
 
 if [ -n "$warp_client_id" ]; then
+    # Newer macOS releases may require an MDM profile for Managed Preferences.
+    # This plist path has not been verified on a real Mac.
     mdm_dir="$prefix/Library/Managed Preferences"
     mdm="$mdm_dir/com.cloudflare.warp.plist"
     install_shared_dirs "$mdm_dir"
@@ -502,8 +558,11 @@ if [ -n "$prefix" ]; then
 fi
 
 say "installing services"
-dscl . -read /Groups/hearth >/dev/null 2>&1 || dseditgroup -o create -q hearth
-dseditgroup -o edit -a "$primary_user" -t user hearth
+directory_command --probe dscl . -read /Groups/hearth >/dev/null || {
+    [ "$?" -eq 1 ] || exit 1
+    directory_command dseditgroup -o create -q hearth
+}
+directory_command dseditgroup -o edit -a "$primary_user" -t user hearth
 chown root:hearth "$var/sock"
 chmod 750 "$var/sock"
 deploy_job "$payload/installer/launchd/com.hearth.helper.plist" 1
@@ -520,24 +579,24 @@ deploy_job "$payload/installer/launchd/com.hearth.maintenance.plist" "$enable_ni
 
 if [ -n "$admin_key" ]; then
     say "setting up the administrator account"
-    if ! id hearth-admin >/dev/null 2>&1; then
-        account=/Users/hearth-admin
-        uid=499
-        while id "$uid" >/dev/null 2>&1; do
-            uid=$((uid - 1))
-            [ "$uid" -ge 400 ] || fail "no unused system user ID for hearth-admin"
-        done
-        dscl . -create "$account" UniqueID "$uid"
-        dscl . -create "$account" PrimaryGroupID 20
-        dscl . -create "$account" UserShell /bin/zsh
-        dscl . -create "$account" NFSHomeDirectory /var/hearth-admin
-        dscl . -create "$account" Password '*'
-        dscl . -create "$account" GeneratedUID "$(uuidgen)"
-        dscl . -create "$account" IsHidden 1
+    set_admin_attribute UniqueID
+    set_admin_attribute PrimaryGroupID 20
+    set_admin_attribute UserShell /bin/zsh
+    set_admin_attribute NFSHomeDirectory /var/hearth-admin
+    set_admin_attribute Password '*'
+    set_admin_attribute GeneratedUID
+    if ! set_admin_attribute IsHidden 1; then
+        loginwindow=/Library/Preferences/com.apple.loginwindow
+        if ! defaults read "$loginwindow" HiddenUsersList 2>/dev/null | grep -E '^[[:space:]]*"?hearth-admin"?,?[[:space:]]*$' >/dev/null \
+            && ! defaults write "$loginwindow" HiddenUsersList -array-add hearth-admin >/dev/null 2>&1; then
+            say "warning: could not add hearth-admin to the login window's hidden users"
+        fi
     fi
     install -d -m 700 -o hearth-admin -g staff /var/hearth-admin
-    if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
-        dseditgroup -o edit -a hearth-admin -t user com.apple.access_ssh
+    if directory_command --probe dscl . -read /Groups/com.apple.access_ssh >/dev/null; then
+        directory_command dseditgroup -o edit -a hearth-admin -t user com.apple.access_ssh
+    else
+        [ "$?" -eq 1 ]
     fi
     install_shared_dirs /etc/sudoers.d /etc/ssh/sshd_config.d
     sudoers=/etc/sudoers.d/hearth-admin
@@ -687,6 +746,62 @@ PY
     deploy_job "$rollback/com.hearth.wireguard.plist" 1
 fi
 
+enroll_warp() {
+    as_primary "$python3" - "$warp_cli" "$warp_org" <<'PY'
+import re, subprocess, sys, time
+
+cli, team = sys.argv[1:]
+
+
+def run(*args, timeout=None):
+    try:
+        result = subprocess.run([cli, "--accept-tos", *args], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return result.stdout.decode("utf-8", errors="replace") if result.returncode == 0 else ""
+
+
+def registration():
+    output = run("registration", "show")
+    orgs = re.findall(r"^[ \t]*Organization:[ \t]*(.*)$", output, re.IGNORECASE | re.MULTILINE)
+    if orgs:
+        org = orgs[0].strip()
+        if len(orgs) == 1 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", org):
+            return org, False
+        return "", False
+    accounts = re.findall(r"^[ \t]*Account type:[ \t]*(.*)$", output, re.IGNORECASE | re.MULTILINE)
+    return "", len(accounts) == 1 and accounts[0].strip().lower() in {"consumer", "free", "limited", "unlimited"}
+
+
+run("mdm", "refresh")
+org, consumer = registration()
+if consumer:
+    run("registration", "delete")
+elif not org:
+    print("-- WARP registration type is unknown, so the installer skipped registration delete")
+run("connect")
+deadline = time.monotonic() + 30
+connected = False
+while (remaining := deadline - time.monotonic()) > 0:
+    status = run("status", timeout=remaining)
+    if re.search(r"^[ \t]*(?:Status(?: update)?:[ \t]*)?Connected[ \t\r]*$", status, re.MULTILINE):
+        connected = True
+        break
+    time.sleep(max(0, min(1, deadline - time.monotonic())))
+
+org, _ = registration()
+print(f"-- warp-cli registration show | Organization: {org or 'unavailable'}")
+if org.lower() == team.lower():
+    if connected:
+        print("-- WARP is enrolled in the requested organization and connected")
+    else:
+        print("-- WARP is enrolled in the requested organization. Open Cloudflare One Client and turn on the connection.")
+else:
+    print("-- Open Cloudflare One Client > Preferences > Account, enroll in the requested team, and connect. Apply the managed profile if required.")
+PY
+}
+
 if [ "$install_warp" -eq 1 ]; then
     warp_app="/Applications/Cloudflare WARP.app"
     warp_cli=$(as_primary sh -c 'command -v warp-cli' || true)
@@ -702,7 +817,13 @@ if [ "$install_warp" -eq 1 ]; then
         warp_cli="$warp_app/Contents/Resources/warp-cli"
     fi
     if [ -n "$warp_cli" ]; then
-        as_primary "$warp_cli" --accept-tos connect >/dev/null 2>&1 || say "start WARP from the Cloudflare One Client"
+        if [ -n "$warp_client_id" ]; then
+            enroll_warp || say "open Cloudflare One Client > Preferences > Account, enroll in the requested team, and connect"
+        else
+            as_primary "$warp_cli" --accept-tos connect >/dev/null 2>&1 || say "start WARP from the Cloudflare One Client"
+        fi
+    elif [ -n "$warp_client_id" ]; then
+        say "install Cloudflare One Client, then open Preferences > Account, enroll in the requested team, and connect"
     fi
 fi
 

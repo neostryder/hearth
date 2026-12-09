@@ -1,7 +1,9 @@
+import io
 import os
 import socket
 import struct
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -173,6 +175,46 @@ class SystemTests(unittest.TestCase):
                     self.assertEqual(actions.execute(action, args, {"primary_user": "test"})["reason"], "unsupported")
             self.assertEqual(actions.steps_for("diag.updates", {}, {"primary_user": "test"}),
                              [["softwareupdate", "--list"]])
+
+    def test_managed_warp_preserves_team_and_unknown_registrations(self):
+        installer = (ROOT / "installer" / "install-macos.sh").read_text(encoding="utf-8")
+        helper = installer.split("\nenroll_warp() {\n", 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        cli = "/Applications/Cloudflare WARP.app/Contents/Resources/warp-cli"
+        for registration, status, org, elapsed in (
+            (b"Account type: Team\nOrganization: testteam\n", b"Status update: Connected\n", "testteam", 0),
+            (b"Account type: Team\nOrganization: testteam\n", b"Status update: Disconnected\n", "testteam", 30),
+            (b"Account type: Team\nOrganization: otherteam\n", b"Status update: Connected\n", "otherteam", 0),
+            (b"Account type: Free\nOrganization: invalid test-only-secret\n", b"Status update: Disconnected\n", "unavailable", 30),
+        ):
+            with self.subTest(org=org, status=status):
+                output = io.StringIO()
+                now = 0
+
+                def sleep(seconds):
+                    nonlocal now
+                    now += seconds
+
+                def warp(argv, **kwargs):
+                    command = tuple(argv[2:])
+                    content = {("registration", "show"): registration, ("status",): status}.get(command, b"")
+                    return SimpleNamespace(returncode=0, stdout=content)
+
+                with patch("sys.argv", ["-", cli, "testteam"]), patch("subprocess.run", side_effect=warp) as run, \
+                        patch("time.monotonic", side_effect=lambda: now), patch("time.sleep", side_effect=sleep), \
+                        redirect_stdout(output):
+                    exec(helper, {})
+
+                self.assertEqual(now, elapsed)
+                commands = [invocation.args[0] for invocation in run.call_args_list]
+                self.assertIn([cli, "--accept-tos", "connect"], commands)
+                self.assertNotIn([cli, "--accept-tos", "registration", "delete"], commands)
+                self.assertEqual(commands[-1], [cli, "--accept-tos", "registration", "show"])
+                self.assertIn(f"Organization: {org}\n", output.getvalue())
+                self.assertNotIn("test-only-secret", output.getvalue())
+                self.assertEqual("skipped registration delete" in output.getvalue(), org == "unavailable")
+                self.assertEqual("and connected" in output.getvalue(), org == "testteam" and elapsed == 0)
+                self.assertEqual("turn on the connection" in output.getvalue(), org == "testteam" and elapsed == 30)
+                self.assertEqual("enroll in the requested team" in output.getvalue(), org != "testteam")
 
     def test_brew_approval_and_descriptions(self):
         self.assertIsNone(policy.validate_args("update.brew", {}))

@@ -90,12 +90,17 @@ PY
 echo "Hermes Desktop job writes a completion status on success and failure"
 
 sed -E \
-    -e 's@^(lib|bin|etc|var|logdir|units|wg_dir)="\$prefix@\1="$TEST_ROOT$prefix@' \
+    -e 's@^([[:space:]]*(lib|bin|etc|var|logdir|units|wg_dir|mdm_dir))="\$prefix@\1="$TEST_ROOT$prefix@' \
     -e 's|/opt/homebrew|$TEST_ROOT/opt/homebrew|g' \
     -e 's|/usr/local/Homebrew|$TEST_ROOT/usr/local/Homebrew|g' \
     -e 's|brew_bin=/usr/local/bin|brew_bin="$TEST_ROOT/usr/local/bin"|' \
     -e 's|^python3=/usr/bin/python3$|python3=shim_python|' \
     -e 's|warp_app="/Applications|warp_app="$TEST_ROOT/Applications|' \
+    -e 's@(-g staff )/var/hearth-admin$@\1"$TEST_ROOT/var/hearth-admin"@' \
+    -e 's@^    install_shared_dirs /etc/sudoers.d /etc/ssh/sshd_config.d$@    install_shared_dirs "$TEST_ROOT/etc/sudoers.d" "$TEST_ROOT/etc/ssh/sshd_config.d"@' \
+    -e 's@^(    (sudoers|sshd_config|dropin)=)/etc/@\1$TEST_ROOT/etc/@' \
+    -e 's@ /etc/sudoers(;|$)@ "$TEST_ROOT/etc/sudoers"\1@' \
+    -e 's@^    /usr/sbin/sshd @    sshd @' \
     -e 's|^"\$bin/hearth" ping$|test -x "$bin/hearth"|' \
     "$installer" > "$work/darwin-installer.sh"
 cat > "$work/darwin-shims.sh" <<'EOF'
@@ -109,24 +114,81 @@ id() {
         caller:-u) echo 502 ;;
         owner:-u) echo 503 ;;
         standard:-gn) echo staff ;;
+        :hearth-admin) [ -s "$TEST_ROOT/hearth-admin/UniqueID" ] ;;
         *) return 1 ;;
     esac
 }
 dscl() {
+    local record="$TEST_ROOT/hearth-admin" attribute="${4-}"
     case "$3:${4-}" in
-        /Users/standard:NFSHomeDirectory) echo 'NFSHomeDirectory: /Users/standard' ;;
+        /Users/standard:NFSHomeDirectory)
+            if [ "${TEST_DSCL_PERMISSION-}" = 1 ]; then
+                echo '<dscl_cmd> DS Error: -14120 (eDSPermissionError)' >&2
+                return 56
+            fi
+            echo 'NFSHomeDirectory: /Users/standard'
+            ;;
         /Users/standard:UniqueID|/Users/caller:UniqueID|/Users/owner:UniqueID|/Groups/hearth:) ;;
-        *) return 1 ;;
+        /Users/hearth-admin:*)
+            if [ "$2" = -read ]; then
+                if [ -f "$record/$attribute" ]; then
+                    printf '%s: %s\n' "$attribute" "$(cat "$record/$attribute")"
+                elif [ -d "$record" ]; then
+                    printf 'No such key: %s\n' "$attribute"
+                else
+                    echo '<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)' >&2
+                    return 56
+                fi
+            elif [ "$2" = -create ]; then
+                printf 'dscl create %s\n' "$attribute" >> "$TEST_LOG"
+                if [ "$attribute" = IsHidden ] || { [ "$attribute" = GeneratedUID ] && [ -s "$record/GeneratedUID" ]; }; then
+                    echo '<dscl_cmd> DS Error: -14120 (eDSPermissionError)' >&2
+                    return 56
+                fi
+                if [ ! -d "$record" ]; then
+                    mkdir -p "$record"
+                    if [ "${TEST_AUTO_GUID:-1}" = 1 ]; then
+                        printf '11111111-2222-3333-4444-555555555555\n' > "$record/GeneratedUID"
+                    fi
+                fi
+                printf '%s\n' "$5" > "$record/$attribute"
+            else
+                return 1
+            fi
+            ;;
+        *) echo '<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)' >&2; return 56 ;;
     esac
 }
 dseditgroup() {
     case "$2:$4" in
         checkmember:owner|checkmember:caller) echo "yes $4 is a member of admin" ;;
         checkmember:standard) echo 'no standard is not a member of admin' ;;
-        edit:standard) ;;
+        edit:standard)
+            if [ "${TEST_GROUP_PERMISSION-}" = 1 ]; then
+                echo 'Permission denied' >&2
+                return 1
+            fi
+            ;;
         *) return 1 ;;
     esac
 }
+defaults() {
+    [ "$2 $3" = '/Library/Preferences/com.apple.loginwindow HiddenUsersList' ] || return 1
+    case "$1" in
+        read) cat "$TEST_ROOT/hidden-users" ;;
+        write)
+            [ "$4 $5" = '-array-add hearth-admin' ] || return 1
+            echo 'defaults add hearth-admin' >> "$TEST_LOG"
+            [ "${TEST_DEFAULTS_WRITE-}" = 1 ] && printf '(\n    "hearth-admin"\n)\n' > "$TEST_ROOT/hidden-users"
+            ;;
+        *) return 1 ;;
+    esac
+}
+uuidgen() { echo '33333333-4444-5555-6666-777777777777'; }
+visudo() { :; }
+sshd() { if [ "$1" = -T ]; then echo 'authorizedkeyscommand /usr/bin/python3 -s /usr/local/lib/hearth/authkeys.py'; fi; }
+ssh-keygen() { if [ "$1" != -A ]; then command ssh-keygen "$@"; fi; }
+systemsetup() { :; }
 stat() {
     [ "$1 $2 $3" = '-L -f %Su' ] && [ -e "$4" ] && printf '%s\n' "$TEST_PREFIX_OWNER"
 }
@@ -201,7 +263,7 @@ sudo() {
 EOF
 (
     . "$work/darwin-shims.sh"
-    eval "$(sed -n '/^is_admin() {$/,/^}$/p; /^select_brew_user() {$/,/^}$/p' "$work/darwin-installer.sh")"
+    eval "$(sed -n '/^directory_command() {$/,/^}$/p; /^is_admin() {$/,/^}$/p; /^select_brew_user() {$/,/^}$/p' "$work/darwin-installer.sh")"
     TEST_ROOT="$work/owners"
     mkdir -p "$TEST_ROOT/usr/local/bin"
     while IFS='|' read -r existing TEST_PREFIX_OWNER SUDO_USER primary_user expected; do
@@ -291,8 +353,93 @@ PY
     SUDO_USER=caller TEST_ARCH=x86_64 run_darwin --no-hermes --no-warp --wireguard-config "$work/wg.conf" > "$work/intel.log"
     [ -x "$TEST_ROOT/usr/local/bin/brew" ]
     grep -qF '"brew_user": "caller"' "$TEST_ROOT/etc/hearth/config.json"
+
+    TEST_ROOT="$work/permission"
+    if TEST_DSCL_PERMISSION=1 run_darwin --no-hermes --no-warp > "$work/dscl.log" 2>&1; then
+        echo "the macOS installer accepted a failed directory read"
+        exit 1
+    fi
+    grep -qxF '<dscl_cmd> DS Error: -14120 (eDSPermissionError)' "$work/dscl.log"
+    [ "$(grep -c '^dscl .*Full Disk Access.*App Management.*Terminal at the Mac' "$work/dscl.log")" -eq 1 ]
+    if TEST_GROUP_PERMISSION=1 run_darwin --no-hermes --no-warp > "$work/dseditgroup.log" 2>&1; then
+        echo "the macOS installer accepted a failed group edit"
+        exit 1
+    fi
+    grep -qxF 'Permission denied' "$work/dseditgroup.log"
+    [ "$(grep -c '^dseditgroup .*Full Disk Access.*App Management.*Terminal at the Mac' "$work/dseditgroup.log")" -eq 1 ]
+
+    TEST_ROOT="$work/admin"
+    TEST_LOG="$work/admin.log"
+    record="$TEST_ROOT/hearth-admin"
+    resources="$TEST_ROOT/Applications/Cloudflare WARP.app/Contents/Resources"
+    mkdir -p "$record" "$TEST_ROOT/etc/ssh" "$resources"
+    printf '#includedir /private/etc/sudoers.d\n' > "$TEST_ROOT/etc/sudoers"
+    printf 'Include /etc/ssh/sshd_config.d/*\n' > "$TEST_ROOT/etc/ssh/sshd_config"
+    printf '498\n' > "$record/UniqueID"
+    printf '20\n' > "$record/PrimaryGroupID"
+    printf '/bin/false\n' > "$record/UserShell"
+    printf '22222222-3333-4444-5555-666666666666\n' > "$record/GeneratedUID"
+    cat > "$resources/warp-cli" <<'EOF'
+#!/bin/bash
+set -eu
+[ "$HOME" = "$TEST_ROOT/Users/standard" ]
+[ -f "$TEST_ROOT/Library/Managed Preferences/com.cloudflare.warp.plist" ]
+[ "$1" = --accept-tos ]
+shift
+printf 'warp-cli %s\n' "$*" >> "$TEST_LOG"
+case "$*" in
+    'mdm refresh') exit 1 ;;
+    'registration show')
+        if [ -f "$TEST_ROOT/warp-connected" ]; then
+            printf 'Account type: Team\nOrganization: testteam\n'
+        else
+            printf 'Account type: Free\n'
+        fi
+        printf 'Token: test-only-registration-value\n'
+        ;;
+    'registration delete') touch "$TEST_ROOT/warp-deleted" ;;
+    connect) [ -f "$TEST_ROOT/warp-deleted" ] && touch "$TEST_ROOT/warp-connected" ;;
+    status) echo 'Status update: Connected' ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x "$resources/warp-cli"
+    run_darwin --no-hermes --ssh-admin-key "$work/key.pub" \
+        --warp-org testteam --warp-client-id test.access --warp-secret-file "$work/input" > "$work/admin-first.log" 2>&1
+    [ "$(grep -cF 'warning: could not add hearth-admin' "$work/admin-first.log")" -eq 1 ]
+    grep -qxF -- '-- done' "$work/admin-first.log"
+    grep -qxF -- '-- warp-cli registration show | Organization: testteam' "$work/admin-first.log"
+    grep -qxF -- '-- WARP is enrolled in the requested organization and connected' "$work/admin-first.log"
+    if grep -qF 'test-only-registration-value' "$work/admin-first.log"; then
+        echo "the macOS installer printed a WARP registration token"
+        exit 1
+    fi
+    [ "$(grep -cFx 'warp-cli registration delete' "$TEST_LOG")" -eq 1 ]
+    [ "$(cat "$record/UniqueID")" = 498 ]
+    [ "$(cat "$record/GeneratedUID")" = 22222222-3333-4444-5555-666666666666 ]
+    [ "$(cat "$record/UserShell")" = /bin/zsh ]
+    [ "$(cat "$record/NFSHomeDirectory")" = /var/hearth-admin ]
+    [ "$(cat "$record/Password")" = '*' ]
+    [ -f "$TEST_ROOT/etc/ssh/sshd_config.d/50-hearth.conf" ]
+
+    TEST_DEFAULTS_WRITE=1 run_darwin --no-hermes --no-warp --ssh-admin-key "$work/key.pub" > "$work/admin-rerun.log" 2>&1
+    grep -qxF -- '-- done' "$work/admin-rerun.log"
+    if grep -qF 'warning: could not add hearth-admin' "$work/admin-rerun.log"; then
+        echo "the macOS installer warned after the HiddenUsersList fallback succeeded"
+        exit 1
+    fi
+    grep -qF 'hearth-admin' "$TEST_ROOT/hidden-users"
+    [ "$(grep '^dscl create ' "$TEST_LOG" | grep -v ' IsHidden$')" = "$(printf 'dscl create UserShell\ndscl create NFSHomeDirectory\ndscl create Password')" ]
+
+    mv "$record" "$record.before"
+    TEST_AUTO_GUID=0 run_darwin --no-hermes --no-warp --ssh-admin-key "$work/key.pub" > "$work/admin-fresh.log" 2>&1
+    grep -qxF -- '-- done' "$work/admin-fresh.log"
+    [ "$(cat "$record/UniqueID")" = 499 ]
+    [ "$(cat "$record/GeneratedUID")" = 33333333-4444-5555-6666-777777777777 ]
+    [ "$(grep -cFx 'defaults add hearth-admin' "$TEST_LOG")" -eq 2 ]
 )
 echo "macOS standard user install and WireGuard preflight checks passed with Darwin shims"
+echo "macOS administrator resume, permission guidance, and WARP enrollment checks passed with Darwin shims"
 
 if [ "$(uname -s)" != Darwin ]; then
     echo "SKIP: macOS --prefix installation requires Darwin"
