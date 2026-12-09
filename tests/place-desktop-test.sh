@@ -121,4 +121,9 @@ cmp "$work/expected" "$launcher"
 [ "$(sh "$placer")" = "Hermes Desktop launcher: $launcher" ]
 cmp "$work/expected" "$launcher"
 [ "$(grep -cxF "$applications" "$TEST_LOG")" -eq 2 ]
-echo "Linux desktop entry, icon, cache refresh, and missing-build warning passed"
+rm -f "$launcher"
+upstream="$applications/com.nousresearch.hermes.desktop"
+touch "$upstream"
+[ "$(sh "$placer")" = "Hermes Desktop launcher: $upstream" ]
+[ ! -e "$launcher" ]
+echo "Linux desktop entry, icon, cache refresh, upstream entry, and missing-build warning passed"

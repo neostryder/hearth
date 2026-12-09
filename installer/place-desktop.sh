@@ -76,6 +76,12 @@ case "$(uname -s)" in
         [ -d "$unpacked" ] || skip "Hermes Desktop build output is missing."
         applications="$HOME/.local/share/applications"
         launcher="$applications/hermes-desktop.desktop"
+        # Upstream Hermes writes its own menu entry after a build; a second one would show twice.
+        if [ -f "$applications/com.nousresearch.hermes.desktop" ]; then
+            printf 'Hermes Desktop launcher: %s
+' "$applications/com.nousresearch.hermes.desktop"
+            exit 0
+        fi
         mkdir -p "$applications" || skip "could not create $applications"
         stage=$(mktemp "$applications/.hermes.XXXXXXXX") || skip "could not stage $launcher"
         trap 'rm -f "$stage"' 0
