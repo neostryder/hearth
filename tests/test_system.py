@@ -2,6 +2,7 @@ import io
 import os
 import socket
 import struct
+import subprocess
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -80,7 +81,8 @@ class SystemTests(unittest.TestCase):
                    "--sender", "hearth", "--title", "Help wanted on this computer",
                    "--description", "hello", "--severity", "warning",
                    "--component", "hearth", "--class", "help-wanted"]]
-        update_hermes = [as_test + ["hermes", "update", "--no-backup", "--yes"]]
+        update_hermes = [as_test + ["hermes", "update", "--no-backup", "--yes"],
+                         as_test + [os.path.join(paths.LIB, "place-desktop.sh")]]
         restart = [["shutdown", "-r", "+1", "Hearth restart in one minute"]]
         run = [["/bin/sh", "-c", "id"]]
         install_brew = [as_test + [brew, "install", "firefox"]]
@@ -122,6 +124,26 @@ class SystemTests(unittest.TestCase):
                     config = {"primary_user": "test", "brew_user": "test"}
                     self.assertEqual(actions.steps_for(action, args, config), expected)
 
+    def test_hermes_update_keeps_its_status_when_placement_fails(self):
+        config = {"primary_user": "test"}
+        updated = SimpleNamespace(returncode=0, stdout="updated", stderr="")
+        failed = SimpleNamespace(returncode=1, stdout="", stderr="failed")
+        for mac, home in ((False, "/home/test"), (True, "/Users/test")):
+            with self.subTest(mac=mac), patch.object(system, "IS_MAC", mac), \
+                    patch.object(system, "user_home", return_value=home):
+                update, placement = actions.steps_for("update.hermes", {}, config)
+                for failure in (failed, FileNotFoundError(), subprocess.TimeoutExpired(placement, 3600)):
+                    run = Mock(side_effect=[updated, failure])
+                    result = actions.execute("update.hermes", {}, config, run=run)
+                    self.assertEqual((result["ok"], result["exit"], result["reason"]), (True, 0, None))
+                    self.assertEqual([entry.args[0] for entry in run.call_args_list], [update, placement])
+                for failure, status in ((failed, 1), (FileNotFoundError(), 127)):
+                    run = Mock(side_effect=[failure])
+                    result = actions.execute("update.hermes", {}, config, run=run)
+                    self.assertEqual((result["ok"], result["exit"], result["reason"]),
+                                     (False, status, "exit " + str(status)))
+                    self.assertEqual([entry.args[0] for entry in run.call_args_list], [update])
+
     def test_brew_user_selection(self):
         brew = "/opt/homebrew/bin/brew"
         for overrides, prefix_uid, owner in (
@@ -154,7 +176,8 @@ class SystemTests(unittest.TestCase):
                                                   "output": "This action needs Homebrew and a Homebrew owner.", "lines": 1})
                         run.assert_not_called()
                 self.assertEqual(actions.steps_for("update.hermes", {}, config),
-                                 [["as", "standard", "hermes", "update", "--no-backup", "--yes"]])
+                                 [["as", "standard", "hermes", "update", "--no-backup", "--yes"],
+                                  ["as", "standard", os.path.join(paths.LIB, "place-desktop.sh")]])
 
     def test_legacy_intel_brew_owner(self):
         brew = "/usr/local/bin/brew"

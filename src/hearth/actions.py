@@ -24,7 +24,8 @@ def steps_for(action, args, config):
         user = config.get("primary_user")
         if not user:
             return None
-        return [system.as_user(user, ["hermes", "update", "--no-backup", "--yes"])]
+        return [system.as_user(user, ["hermes", "update", "--no-backup", "--yes"]),
+                system.as_user(user, [os.path.join(paths.LIB, "place-desktop.sh")])]
     if action == "system.restart":
         return [["shutdown", "-r", "+1", "Hearth restart in one minute"]]
     if action == "run":
@@ -59,22 +60,35 @@ def execute(action, args, config, run=subprocess.run, busy=is_busy, paused=lambd
     collected = []
     last = 0
     reason = None
-    for argv in steps:
+    for index, argv in enumerate(steps):
+        placing_desktop = action == "update.hermes" and index == 1
+        if placing_desktop and last != 0:
+            break
         if paused():
-            last = None
-            reason = PAUSED_REASON
+            if not placing_desktop:
+                last = None
+                reason = PAUSED_REASON
             break
         try:
             result = run(argv, capture_output=True, text=True, errors="replace", timeout=3600)
         except FileNotFoundError:
             collected.append(argv[0] + ": not installed")
-            last = 127
+            if not placing_desktop:
+                last = 127
             continue
         except subprocess.TimeoutExpired:
             collected.append(argv[0] + ": timed out")
-            last = 124
+            if not placing_desktop:
+                last = 124
+            break
+        except OSError:
+            if not placing_desktop:
+                raise
+            collected.append("Could not run Hermes Desktop launcher placement")
             break
         collected.extend(text for text in (result.stdout, result.stderr) if text)
+        if placing_desktop:
+            continue
         last = result.returncode
         if result.returncode != 0 and not action.startswith("diag."):
             break

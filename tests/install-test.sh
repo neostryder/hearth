@@ -32,7 +32,7 @@ grep -q '"device": "testbox"' "$work/root/etc/hearth/config.json"
 echo "files ok"
 bad_modes=$(find "$lib/hearth" \( -type d ! -perm 755 -o -type f ! -perm 644 \) -print)
 [ -z "$bad_modes" ] || { printf 'wrong package modes:\n%s\n' "$bad_modes"; exit 1; }
-for executable in "$lib" "$lib/hearthd.py" "$lib/authkeys.py"; do
+for executable in "$lib" "$lib/hearthd.py" "$lib/authkeys.py" "$lib/place-desktop.sh"; do
     [ "$(stat -c %a "$executable")" = 755 ]
 done
 [ "$(stat -c %a "$lib/cresset_notify.py")" = 644 ]
@@ -96,7 +96,10 @@ getent() {
 }
 usermod() { :; }
 systemctl() { [ "$1" != is-active ]; }
-systemd-run() { [[ " $* " = *' --working-directory=/ '* ]]; }
+systemd-run() {
+    [[ " $* " = *" --uid=$TEST_USER --working-directory=/ "* &&
+        "${!#}" = *'hermes desktop --build-only'*'/usr/local/lib/hearth/place-desktop.sh'* ]]
+}
 runuser() {
     if [ "$(find . -prune -perm -001 -print)" != . ]; then
         echo 'runuser inherited a directory that another user cannot search' >&2

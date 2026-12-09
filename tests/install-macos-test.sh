@@ -67,7 +67,7 @@ import stat, sys
 from pathlib import Path
 
 lib = Path(sys.argv[1])
-for path in (lib, lib / "hearthd.py", lib / "authkeys.py"):
+for path in (lib, lib / "hearthd.py", lib / "authkeys.py", lib / "place-desktop.sh"):
     assert stat.S_IMODE(path.stat().st_mode) == 0o755, path
 assert stat.S_IMODE((lib / "cresset_notify.py").stat().st_mode) == 0o644
 PY
@@ -106,7 +106,7 @@ PY
     chmod +x "$user_home/bin/hermes"
     queue_desktop
     "$python3" - "$work" <<'PY'
-import os, plistlib, subprocess, sys
+import os, plistlib, shlex, subprocess, sys
 from pathlib import Path
 
 work = Path(sys.argv[1])
@@ -116,11 +116,22 @@ with (work / "com.hearth.hermes-desktop-cleanup.plist").open("rb") as handle:
     cleanup = plistlib.load(handle)
 marker = work / "var/desktop-build/done"
 assert cleanup["ProgramArguments"][4] == str(marker)
+placer = work / "place-desktop"
+placer.write_text('#!/bin/sh\ntouch placed\nexit 9\n')
+placer.chmod(0o755)
+command = build["ProgramArguments"][2]
+helper = "/usr/local/lib/hearth/place-desktop.sh"
+assert command.index("hermes desktop --build-only") < command.index(helper)
+build["ProgramArguments"][2] = command.replace(helper, shlex.quote(str(placer)))
+placed = Path(build["WorkingDirectory"]) / "placed"
 for status in (0, 7):
     env = {**os.environ, **build["EnvironmentVariables"], "BUILD_STATUS": str(status)}
     result = subprocess.run(build["ProgramArguments"], cwd=build["WorkingDirectory"], env=env)
     assert result.returncode == status
     assert marker.read_text() == str(status) + "\n"
+    assert placed.exists() == (status == 0)
+    if placed.exists():
+        placed.unlink()
     marker.unlink()
 PY
 )

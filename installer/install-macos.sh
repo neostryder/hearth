@@ -119,7 +119,7 @@ if [ -n "$warp_org$warp_client_id$warp_secret_file" ] && { [ -z "$warp_org" ] ||
 fi
 python3=/usr/bin/python3
 "$python3" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || fail "install the Command Line Tools for Python 3.9 or newer"
-for needed in src/hearth src/hearthd.py src/authkeys.py vendor/cresset_notify.py installer/launchd hermes-skill; do
+for needed in src/hearth src/hearthd.py src/authkeys.py vendor/cresset_notify.py installer/launchd installer/place-desktop.sh hermes-skill; do
     [ -e "$payload/$needed" ] || fail "payload is missing $needed"
 done
 
@@ -424,6 +424,7 @@ find "$stage/hearth" -type d -exec chmod 755 {} '+'
 find "$stage/hearth" -type f -exec chmod 644 {} '+'
 install -m 755 "$payload/src/hearthd.py" "$stage/hearthd.py"
 install -m 755 "$payload/src/authkeys.py" "$stage/authkeys.py"
+install -m 755 "$payload/installer/place-desktop.sh" "$stage/place-desktop.sh"
 install -m 644 "$payload/vendor/cresset_notify.py" "$stage/cresset_notify.py"
 chmod -R go-w "$stage"
 (cd "$stage" && PYTHONPATH="$PWD" "$python3" -s -B -c 'import hearthd, authkeys, cresset_notify; from hearth import cli')
@@ -666,7 +667,8 @@ jobs = [
      "EnvironmentVariables": {"HOME": home, "PATH": path}, "WorkingDirectory": home,
      "ProgramArguments": ["/bin/sh", "-ec",
                           'trap \'status=$?; printf "%s\\n" "$status" > "$1.tmp" && mv -f "$1.tmp" "$1"\' EXIT; '
-                          'mkdir -p .hermes/logs; hermes desktop --build-only >> .hermes/logs/desktop-build.log 2>&1',
+                          'mkdir -p .hermes/logs; hermes desktop --build-only >> .hermes/logs/desktop-build.log 2>&1; '
+                          '/usr/local/lib/hearth/place-desktop.sh >> .hermes/logs/desktop-build.log 2>&1 || true',
                           build, done]},
     {"Label": cleanup, "StartInterval": 60,
      "ProgramArguments": ["/bin/sh", "-ec",
