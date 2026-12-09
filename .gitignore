@@ -3,5 +3,17 @@ __pycache__/
 .venv/
 *.log
 .env
+.env.*
+!.env.example
 .claude/
+CLAUDE.local.md
+*.local.*
+plans/
+notes/
+scratch/
+_outbox/
+DESIGN-NOTES.md
+OPEN-ITEMS.md
 local/
+.DS_Store
+Thumbs.db
