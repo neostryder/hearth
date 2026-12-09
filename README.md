@@ -94,7 +94,7 @@ bash tests/install-macos-test.sh
 sh tests/e2e.sh
 ```
 
-The unit tests include tests/test_health.py. The end-to-end test needs Linux.
+The unit tests pin the platform to Linux or macOS in each test, so they pass on any host. The Linux installer test and the end-to-end test need Linux, and the macOS installer test needs macOS.
 
 ## License
 

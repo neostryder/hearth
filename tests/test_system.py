@@ -4,7 +4,7 @@ import struct
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import sandbox  # noqa: E402
 
@@ -17,10 +17,11 @@ ROOT = Path(__file__).resolve().parents[1]
 class SystemTests(unittest.TestCase):
     def test_peer_credentials(self):
         for mac, layout, fields, level, option in (
-            (False, "3i", (321, 502, 20), socket.SOL_SOCKET, 17),
+            (False, "3i", (321, 502, 20), 1, 17),
             (True, "IIh16I", (0, 502, 1, 20) + (0,) * 15, 0, 1),
         ):
             with self.subTest(mac=mac), patch.object(system, "IS_MAC", mac), \
+                    patch.object(socket, "SOL_SOCKET", 1), \
                     patch.object(socket, "SO_PEERCRED", 17, create=True):
                 connection = Mock()
                 connection.getsockopt.return_value = struct.pack(layout, *fields)
@@ -37,6 +38,37 @@ class SystemTests(unittest.TestCase):
             with self.subTest(mac=mac), patch.object(system, "IS_MAC", mac), \
                     patch.object(system, "user_home", return_value=home):
                 self.assertEqual(system.as_user("test", ["hermes", "update"]), expected + ["hermes", "update"])
+
+    def test_package_manager_lookup(self):
+        with patch.object(system, "IS_MAC", False), \
+                patch.object(system.shutil, "which", side_effect=(None, None, "/usr/bin/apt-get")) as which:
+            self.assertEqual(system.package_manager(), "apt-get")
+            self.assertEqual(which.call_args_list, [call("rpm-ostree"), call("dnf"), call("apt-get")])
+        for machine, directory in (("arm64", "/opt/homebrew/bin"), ("x86_64", "/usr/local/bin")):
+            brew = directory + "/brew"
+            with self.subTest(machine=machine), patch.object(system, "IS_MAC", True), \
+                    patch.object(system.platform, "machine", return_value=machine), \
+                    patch.object(system.shutil, "which", return_value=brew) as which:
+                self.assertEqual(system.package_manager(), brew)
+                which.assert_called_once_with("brew", path=directory)
+
+    def test_busy_processes_follow_the_platform(self):
+        for mac, names in ((False, ("gamescope", "reaper", "zoom")), (True, ("zoom.us", "steam_osx"))):
+            with self.subTest(mac=mac), patch.object(system, "IS_MAC", mac):
+                run = Mock(return_value=SimpleNamespace(returncode=1))
+                self.assertFalse(actions.is_busy(run))
+                self.assertEqual(run.call_args_list, [call(["pgrep", "-x", name], capture_output=True, text=True)
+                                                      for name in names])
+
+    def test_paths_follow_the_platform(self):
+        for mac, var, sock in ((False, "/var/lib/hearth", "/run/hearth.sock"),
+                               (True, "/var/db/hearth", "/var/db/hearth/sock/hearth.sock")):
+            with self.subTest(mac=mac), patch.object(system, "IS_MAC", mac):
+                self.assertEqual(paths.SOCK, paths.under_root(sock))
+                self.assertEqual(paths.VAR, paths.under_root(var))
+                self.assertEqual(paths.REQUEST_DIR, os.path.join(paths.VAR, "requests"))
+                self.assertEqual(paths.PAUSE_FILE, os.path.join(paths.VAR, "pause"))
+                self.assertEqual(paths.HEALTH_FILE, os.path.join(paths.VAR, "health.json"))
 
     def test_steps_for_every_action_on_both_platforms(self):
         brew = "/opt/homebrew/bin/brew"
@@ -125,14 +157,16 @@ class SystemTests(unittest.TestCase):
     def test_legacy_intel_brew_owner(self):
         brew = "/usr/local/bin/brew"
         for has_prefix, path in ((True, "/usr/local/Homebrew"), (False, brew)):
-            with self.subTest(path=path), patch.object(system, "user_uid", return_value=501), \
+            with self.subTest(path=path), patch.object(system, "IS_MAC", True), \
+                    patch.object(system, "user_uid", return_value=501), \
                     patch.object(system.os.path, "isdir", return_value=has_prefix), \
                     patch.object(system.os, "stat", return_value=SimpleNamespace(st_uid=501)) as stat:
                 self.assertEqual(system.brew_user({"primary_user": "test"}, brew), "test")
                 stat.assert_called_once_with(path)
 
     def test_missing_mac_tools(self):
-        with patch.object(system, "IS_MAC", True), patch.object(system.shutil, "which", return_value=None):
+        with patch.object(system, "IS_MAC", True), patch.object(system.platform, "machine", return_value="arm64"), \
+                patch.object(system.shutil, "which", return_value=None):
             for action, args in (("update.os", {}), ("update.brew", {}), ("install.brew", {"name": "firefox"}),
                                  ("install.package", {"name": "firefox"})):
                 with self.subTest(action=action):

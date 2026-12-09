@@ -35,7 +35,7 @@ def steps_for(action, args, config):
 
 
 def is_busy(run=subprocess.run):
-    for name in system.BUSY_PROCESSES:
+    for name in system.busy_processes():
         result = run(["pgrep", "-x", name], capture_output=True, text=True)
         if result.returncode == 0:
             return True

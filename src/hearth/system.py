@@ -7,15 +7,18 @@ import subprocess
 import sys
 
 IS_MAC = sys.platform == "darwin"
-IS_WINDOWS = sys.platform == "win32"
+IS_WINDOWS = os.name == "nt"
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0
-BUSY_PROCESSES = ("zoom.us", "steam_osx") if IS_MAC else ("gamescope", "reaper", "zoom")
 MAC_PATH = "/opt/homebrew/bin:/usr/local/bin"
 BREW_ACTIONS = ("diag.updates", "update.brew", "install.brew", "install.package")
 GAMES_REPORT = (
     "cat /run/game-gate/status.json 2>/dev/null || echo 'No game helper is installed on this computer.'; "
     "ls -t /var/log/game-crash-reports 2>/dev/null | head -5"
 )
+
+
+def busy_processes():
+    return ("zoom.us", "steam_osx") if IS_MAC else ("gamescope", "reaper", "zoom")
 
 
 def peer_uid(connection):

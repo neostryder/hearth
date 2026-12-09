@@ -4,7 +4,7 @@ import importlib
 import multiprocessing
 import os
 import shutil
-import sys
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -15,7 +15,7 @@ TEMP = sandbox.TEMP
 
 from hearth import actions, core, paths, policy, store, system  # noqa: E402
 
-NOON = 1767614400
+NOON = time.mktime((2026, 1, 5, 12, 0, 0, 0, 0, -1))
 ROOT_UID = 0
 USER_UID = 1000
 
@@ -51,17 +51,20 @@ class FakeRun:
 
 
 def approve_request(root, request_id, now, ready, results, operation, uid):
-    with patch.dict(os.environ, HEARTH_ROOT=root):
+    with patch.dict(os.environ, HEARTH_ROOT=root), patch.object(system, "IS_MAC", False):
         importlib.reload(paths)
-    engine = core.Core({}, policy.DEFAULT_POLICY, notifier=FakeNotifier(),
-                       launch=lambda launched: results.put(("launch", launched)),
-                       clock=lambda: now, operator_uid=USER_UID)
-    ready.wait(timeout=5)
-    results.put(("reply", engine.handle({"op": operation, "id": request_id}, uid)["ok"]))
+        engine = core.Core({}, policy.DEFAULT_POLICY, notifier=FakeNotifier(),
+                           launch=lambda launched: results.put(("launch", launched)),
+                           clock=lambda: now, operator_uid=USER_UID)
+        ready.wait(timeout=5)
+        results.put(("reply", engine.handle({"op": operation, "id": request_id}, uid)["ok"]))
 
 
 class CoreTests(unittest.TestCase):
     def setUp(self):
+        platform = patch.object(system, "IS_MAC", False)
+        platform.start()
+        self.addCleanup(platform.stop)
         shutil.rmtree(TEMP, ignore_errors=True)
         os.makedirs(TEMP)
         self.launched = []
@@ -229,7 +232,9 @@ class CoreTests(unittest.TestCase):
         self.runner.code = 3
         reply = self.ask("request", action="update.flatpak")
         self.engine.run_request(reply["id"])
-        self.assertEqual(store.load(reply["id"])["state"], "failed")
+        item = store.load(reply["id"])
+        self.assertEqual(item["state"], "failed")
+        self.assertEqual(item["result"]["exit"], 3)
 
     def test_worker_rejects_an_already_approved_request_while_paused(self):
         reply = self.ask("request", action="diag.disk")
@@ -309,7 +314,7 @@ class CoreTests(unittest.TestCase):
             return self.runner(argv, **kwargs)
 
         self.engine.run = run
-        with patch.object(system, "IS_MAC", False), patch.object(system, "package_manager", return_value="apt-get"):
+        with patch.object(system, "package_manager", return_value="apt-get"):
             self.assertEqual(self.engine.run_request(reply["id"])["state"], "done")
         self.assertIsNone(self.engine.run_request(reply["id"]))
         self.assertEqual(len(self.runner.calls), 1)
@@ -355,7 +360,6 @@ class RestartWindowTests(unittest.TestCase):
     def test_in_window_restart_runs_without_asking(self):
         shutil.rmtree(TEMP, ignore_errors=True)
         os.makedirs(TEMP)
-        import time
         three = time.mktime(time.struct_time((2026, 12, 4, 3, 0, 0, 0, 0, -1)))
         launched = []
         engine = core.Core({"device": "t"}, policy.DEFAULT_POLICY, notifier=FakeNotifier(),
