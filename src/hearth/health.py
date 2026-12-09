@@ -1,10 +1,9 @@
-import grp
 import json
 import os
 import time
 from urllib.parse import urlsplit
 
-from . import paths, store
+from . import paths, store, system
 from .strings import TEXT
 
 ALERT_AFTER_SECONDS = 1800
@@ -102,10 +101,9 @@ def checks(engine, now):
     else:
         lines.append(("warn", TEXT["doctor_paused"].format(
             until="you resume it" if until == 0 or until is True else time.strftime("%H:%M", time.localtime(until)))))
-    try:
-        grp.getgrnam("hearth")
+    if system.group_exists("hearth"):
         lines.append(("ok", TEXT["doctor_group_ok"]))
-    except KeyError:
+    else:
         lines.append(("warn", TEXT["doctor_group_missing"]))
     settings = None
     try:

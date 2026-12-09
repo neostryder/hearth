@@ -2,7 +2,7 @@
 name: hearth
 description: Ask the Hearth helper to do administrator work on this computer (diagnostics, updates, installs, restarts) instead of using sudo, and to send the administrator a message.
 version: 0.2.0
-platforms: [linux]
+platforms: [linux, macos]
 metadata:
   hermes:
     tags: [admin, maintenance, family]
@@ -25,12 +25,13 @@ Reading and checking (these run at once, and changing nothing):
 
 - `diag.disk`, `diag.uptime`, `diag.os`, `diag.network`, `diag.services` (failed background services), `diag.updates` (waiting updates)
 - `diag.journal` with `--arg lines=100` (recent warnings, 1 to 500 lines)
-- `diag.games` (whether a game is running, whether local AI is paused for it, peak video memory, and the newest GPU error reports)
+- `diag.games` on Linux (whether a game is running, whether local AI is paused for it, peak video memory, and the newest GPU error reports)
 
 Changing things:
 
-- `update.os`, `update.flatpak`, `update.hermes` (run at once)
-- `install.flatpak` with `--arg app=ID`, `install.package` with `--arg name=NAME` (a short list of well-known apps runs at once; everything else waits for approval)
+- `update.os` and `update.hermes` (run at once)
+- On Linux, `update.flatpak` and `install.flatpak` with `--arg app=ID`. On macOS, `update.brew` and `install.brew` with `--arg name=NAME`. Updates and a short list of vetted installs run at once.
+- `install.package` with `--arg name=NAME` waits for approval on both platforms.
 - `system.restart` (runs at once only between 02:00 and 05:00 and never during a game or video call; otherwise it waits for approval)
 - `run` with `--arg command=...` (only Aaron can approve it; use it when nothing above fits, and explain the command in the reason)
 
@@ -49,7 +50,7 @@ Some requests run at once. Others wait for Aaron or the person to approve. Tell 
 
 ## Rules
 
-- Before any restart, update, install, or other heavy work, run `diag.games`. If a game is running, wait and tell the person you are waiting. Never restart the computer during a game.
+- On Linux, run `diag.games` before any restart, update, install, or other heavy work. If a game is running, wait and tell the person you are waiting. Never restart the computer during a game.
 - Do not run `hearth approve`, `hearth pause`, or `hearth resume` yourself. Those are for the person.
 - If remote help is paused, say so and stop. Do not look for another way.
 - Do not put passwords or keys in a request or a message to Aaron.

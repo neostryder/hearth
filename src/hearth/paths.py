@@ -1,5 +1,7 @@
 import os
 
+from .system import IS_MAC
+
 ROOT = os.environ.get("HEARTH_ROOT", "")
 
 
@@ -10,9 +12,9 @@ def under_root(path):
 
 
 ETC = under_root("/etc/hearth")
-VAR = under_root("/var/lib/hearth")
+VAR = under_root("/var/db/hearth" if IS_MAC else "/var/lib/hearth")
 LOG = under_root("/var/log/hearth")
-SOCK = under_root("/run/hearth.sock")
+SOCK = under_root("/var/db/hearth/sock/hearth.sock" if IS_MAC else "/run/hearth.sock")
 LIB = under_root("/usr/local/lib/hearth")
 
 CONFIG_FILE = os.path.join(ETC, "config.json")

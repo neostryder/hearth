@@ -1,13 +1,12 @@
 import hashlib
 import json
 import os
-import pwd
 import shutil
 import subprocess
 import sys
 import time
 
-from . import actions, health, notify as notify_module, paths, policy as policy_module, store
+from . import actions, health, notify as notify_module, paths, policy as policy_module, store, system
 from .strings import TEXT, WHAT
 
 EXPIRE_SECONDS = 86400
@@ -31,13 +30,6 @@ def local_minutes(now):
 
 def until_text(until):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(until))
-
-
-def user_name(uid):
-    try:
-        return pwd.getpwuid(uid).pw_name
-    except KeyError:
-        return str(uid)
 
 
 def decision_detail(item):
@@ -70,10 +62,7 @@ class Core:
         self.operator_uid = operator_uid
         primary_user = config.get("primary_user")
         if self.operator_uid is None and isinstance(primary_user, str) and primary_user:
-            try:
-                self.operator_uid = pwd.getpwnam(primary_user).pw_uid
-            except (KeyError, ValueError):
-                pass
+            self.operator_uid = system.user_uid(primary_user)
         self.operations = {
             "ping": self.op_ping,
             "request": self.op_request,
@@ -215,7 +204,7 @@ class Core:
 
     def op_approve(self, message, peer_uid, now):
         by_admin = peer_uid == 0
-        approver = "admin" if by_admin else "self:" + user_name(peer_uid)
+        approver = "admin" if by_admin else "self:" + system.user_name(peer_uid)
         with store.locked():
             item, failure = self.pending_item(message, now)
             if failure:
@@ -239,7 +228,7 @@ class Core:
         return self.op_approve(message, peer_uid, now)
 
     def op_deny(self, message, peer_uid, now):
-        approver = "admin" if peer_uid == 0 else "self:" + user_name(peer_uid)
+        approver = "admin" if peer_uid == 0 else "self:" + system.user_name(peer_uid)
         with store.locked():
             item, failure = self.pending_item(message, now)
             if failure:
@@ -286,12 +275,12 @@ class Core:
 
     def spawn(self, request_id):
         script = os.path.join(paths.LIB, "hearthd.py")
-        command = [sys.executable, script, "--exec", request_id]
-        if not paths.ROOT and shutil.which("systemd-run"):
+        command = [sys.executable] + (["-s"] if system.IS_MAC else []) + [script, "--exec", request_id]
+        if not (system.IS_MAC or paths.ROOT) and shutil.which("systemd-run"):
             command = ["systemd-run", "--quiet", "--no-block", "--collect",
                        "--unit", "hearth-exec-" + request_id] + command
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+                         stderr=subprocess.DEVNULL, start_new_session=True, creationflags=system.NO_WINDOW)
 
     def execution_problem(self, item, now):
         if store.read_pause(now) is not None:

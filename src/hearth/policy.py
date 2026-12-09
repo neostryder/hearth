@@ -17,6 +17,7 @@ DEFAULT_POLICY = {
         "notify.aaron",
         "update.os",
         "update.flatpak",
+        "update.brew",
         "update.hermes",
     ],
     "vetted_installs": {
@@ -27,7 +28,8 @@ DEFAULT_POLICY = {
             "org.videolan.VLC",
             "org.libreoffice.LibreOffice",
             "com.discordapp.Discord",
-        ]
+        ],
+        "brew": ["firefox", "google-chrome", "zoom", "vlc", "libreoffice", "discord"],
     },
     "restart_window": {"start": "02:00", "end": "05:00"},
     "self_approve": True,
@@ -47,6 +49,8 @@ ARG_RULES = {
     "notify.aaron": {"message": r"[^\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]{1,500}"},
     "install.flatpak": {"app": r"[A-Za-z0-9][A-Za-z0-9_.-]{2,119}"},
     "install.package": {"name": r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,79}"},
+    "install.brew": {"name": r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,79}"},
+    "update.brew": {},
     "run": {"command": r"[^\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]{1,2000}"},
 }
 
@@ -62,8 +66,10 @@ KNOWN_ACTIONS = {
     "notify.aaron",
     "update.os",
     "update.flatpak",
+    "update.brew",
     "update.hermes",
     "install.flatpak",
+    "install.brew",
     "install.package",
     "system.restart",
     "run",
@@ -130,6 +136,8 @@ def evaluate(policy, action, args, now_minutes):
     if action in policy["auto_actions"]:
         return Decision("auto")
     if action == "install.flatpak" and args.get("app") in policy["vetted_installs"].get("flatpak", []):
+        return Decision("auto")
+    if action == "install.brew" and args.get("name") in policy["vetted_installs"].get("brew", []):
         return Decision("auto")
     if action == "system.restart" and in_window(policy["restart_window"], now_minutes):
         return Decision("auto")

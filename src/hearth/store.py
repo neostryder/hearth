@@ -1,4 +1,3 @@
-import fcntl
 import json
 import os
 import re
@@ -6,7 +5,7 @@ import time
 import uuid
 from contextlib import contextmanager
 
-from . import paths
+from . import paths, system
 
 ID_PATTERN = re.compile(r"[0-9a-f]{10}")
 
@@ -22,7 +21,7 @@ def locked():
     ensure_dirs()
     fd = os.open(os.path.join(paths.VAR, "requests.lock"), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        system.lock_file(fd)
         yield
     finally:
         os.close(fd)

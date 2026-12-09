@@ -3,14 +3,12 @@ import os
 import sys
 import time
 
-ROOT = os.environ.get("HEARTH_ROOT", "")
-VAR = os.path.join(ROOT, "var/lib/hearth") if ROOT else "/var/lib/hearth"
-ETC = os.path.join(ROOT, "etc/hearth") if ROOT else "/etc/hearth"
+from hearth import paths
 
 
 def paused(now):
     try:
-        with open(os.path.join(VAR, "pause"), "r", encoding="utf-8") as handle:
+        with open(paths.PAUSE_FILE, "r", encoding="utf-8") as handle:
             until = int(handle.read().strip() or "0")
     except (FileNotFoundError, ValueError):
         return False
@@ -21,7 +19,7 @@ def main():
     if paused(time.time()):
         return 0
     try:
-        with open(os.path.join(ETC, "admin_authorized_keys"), "r", encoding="utf-8") as handle:
+        with open(os.path.join(paths.ETC, "admin_authorized_keys"), "r", encoding="utf-8") as handle:
             sys.stdout.write(handle.read())
     except FileNotFoundError:
         pass

@@ -1,5 +1,6 @@
 import copy
 import hashlib
+import importlib
 import multiprocessing
 import os
 import shutil
@@ -12,7 +13,7 @@ import sandbox  # noqa: E402
 
 TEMP = sandbox.TEMP
 
-from hearth import actions, core, paths, policy, store  # noqa: E402
+from hearth import actions, core, paths, policy, store, system  # noqa: E402
 
 NOON = 1767614400
 ROOT_UID = 0
@@ -49,6 +50,16 @@ class FakeRun:
         return Result()
 
 
+def approve_request(root, request_id, now, ready, results, operation, uid):
+    with patch.dict(os.environ, HEARTH_ROOT=root):
+        importlib.reload(paths)
+    engine = core.Core({}, policy.DEFAULT_POLICY, notifier=FakeNotifier(),
+                       launch=lambda launched: results.put(("launch", launched)),
+                       clock=lambda: now, operator_uid=USER_UID)
+    ready.wait(timeout=5)
+    results.put(("reply", engine.handle({"op": operation, "id": request_id}, uid)["ok"]))
+
+
 class CoreTests(unittest.TestCase):
     def setUp(self):
         shutil.rmtree(TEMP, ignore_errors=True)
@@ -80,11 +91,11 @@ class CoreTests(unittest.TestCase):
 
     def test_operator_lookup_and_unknown_user(self):
         config = {"primary_user": "example"}
-        with patch.object(core.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=USER_UID)) as lookup:
+        with patch.object(system, "user_uid", return_value=USER_UID) as lookup:
             engine = core.Core(config, policy.DEFAULT_POLICY)
         lookup.assert_called_once_with("example")
         self.assertTrue(engine.handle({"op": "pending"}, USER_UID)["ok"])
-        with patch.object(core.pwd, "getpwnam", side_effect=KeyError):
+        with patch.object(system, "user_uid", return_value=None):
             engine = core.Core(config, policy.DEFAULT_POLICY)
         self.assertEqual(engine.handle({"op": "pending"}, USER_UID), {"ok": False, "error": "not allowed"})
         self.assertTrue(engine.handle({"op": "pending"}, ROOT_UID)["ok"])
@@ -132,16 +143,10 @@ class CoreTests(unittest.TestCase):
     def test_concurrent_approvals_launch_once(self):
         reply = self.ask("request", action="install.flatpak", args={"app": "com.example.Thing"})
         request_id = reply["id"]
-        ctx = multiprocessing.get_context("fork")
+        ctx = multiprocessing.get_context("spawn")
         ready = ctx.Barrier(2)
         results = ctx.Queue()
-        self.engine.launch = lambda launched: results.put(("launch", launched))
-
-        def approve(operation, uid):
-            ready.wait(timeout=5)
-            results.put(("reply", self.ask(operation, uid=uid, id=request_id)["ok"]))
-
-        workers = [ctx.Process(target=approve, args=(operation, uid))
+        workers = [ctx.Process(target=approve_request, args=(TEMP, request_id, self.now, ready, results, operation, uid))
                    for operation, uid in (("approve", USER_UID), ("grant", ROOT_UID))]
         try:
             for worker in workers:
@@ -304,7 +309,7 @@ class CoreTests(unittest.TestCase):
             return self.runner(argv, **kwargs)
 
         self.engine.run = run
-        with patch.object(actions, "package_manager", return_value="apt-get"):
+        with patch.object(system, "IS_MAC", False), patch.object(system, "package_manager", return_value="apt-get"):
             self.assertEqual(self.engine.run_request(reply["id"])["state"], "done")
         self.assertIsNone(self.engine.run_request(reply["id"]))
         self.assertEqual(len(self.runner.calls), 1)

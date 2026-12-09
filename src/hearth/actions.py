@@ -1,54 +1,17 @@
 import os
-import pwd
 import re
-import shutil
 import subprocess
 
-from . import paths
+from . import paths, system
 
 OUTPUT_LIMIT = 4000
 SECRET_LINE = re.compile(r"token|secret|password|key\s*=|bearer|[a-z0-9+/_-]{32,}", re.I)
-BUSY_PROCESSES = ("gamescope", "reaper", "zoom")
 PAUSED_REASON = "remote help was paused"
-GAMES_REPORT = (
-    "cat /run/game-gate/status.json 2>/dev/null || echo 'No game helper is installed on this computer.'; "
-    "ls -t /var/log/game-crash-reports 2>/dev/null | head -5"
-)
-
-
-def package_manager():
-    for name in ("rpm-ostree", "dnf", "apt-get"):
-        if shutil.which(name):
-            return name
-    return None
-
-
-def as_user(user, argv):
-    home = pwd.getpwnam(user).pw_dir
-    path = home + "/.local/bin:/usr/local/bin:/usr/bin:/bin"
-    return ["runuser", "-u", user, "--", "env", "HOME=" + home, "PATH=" + path] + argv
 
 
 def steps_for(action, args, config):
-    if action == "diag.disk":
-        return [["df", "-h", "-x", "tmpfs", "-x", "devtmpfs"]]
     if action == "diag.uptime":
         return [["uptime"]]
-    if action == "diag.journal":
-        return [["journalctl", "-p", "warning", "-n", args.get("lines", "100"), "--no-pager"]]
-    if action == "diag.network":
-        return [["ip", "-brief", "address"], ["ip", "route"], ["ping", "-c", "2", "-W", "2", "1.1.1.1"]]
-    if action == "diag.services":
-        return [["systemctl", "--failed", "--no-pager"]]
-    if action == "diag.updates":
-        found = [["flatpak", "remote-ls", "--updates"]]
-        if package_manager() == "rpm-ostree":
-            found.insert(0, ["rpm-ostree", "status"])
-        return found
-    if action == "diag.os":
-        return [["cat", "/etc/os-release"], ["uname", "-r"]]
-    if action == "diag.games":
-        return [["sh", "-c", GAMES_REPORT]]
     if action == "notify.aaron":
         device = config.get("device", "this computer")
         return [["env", "CRESSET_CONFIG=" + paths.CRESSET_CONFIG, "python3",
@@ -57,42 +20,22 @@ def steps_for(action, args, config):
                  "--title", "Help wanted on " + device,
                  "--description", args["message"], "--severity", "warning",
                  "--component", "hearth", "--class", "help-wanted"]]
-    if action == "update.os":
-        manager = package_manager()
-        if manager == "rpm-ostree":
-            return [["rpm-ostree", "upgrade"]]
-        if manager == "dnf":
-            return [["dnf", "-y", "upgrade", "--security"]]
-        if manager == "apt-get":
-            return [["apt-get", "update"], ["apt-get", "-y", "upgrade"]]
-        return None
-    if action == "update.flatpak":
-        return [["flatpak", "update", "-y", "--noninteractive"]]
     if action == "update.hermes":
         user = config.get("primary_user")
         if not user:
             return None
-        return [as_user(user, ["hermes", "update", "--no-backup", "--yes"])]
-    if action == "install.flatpak":
-        return [["flatpak", "install", "-y", "--noninteractive", "flathub", args["app"]]]
-    if action == "install.package":
-        manager = package_manager()
-        if manager == "rpm-ostree":
-            return [["rpm-ostree", "install", "--idempotent", args["name"]]]
-        if manager == "dnf":
-            return [["dnf", "-y", "install", args["name"]]]
-        if manager == "apt-get":
-            return [["apt-get", "-y", "install", args["name"]]]
-        return None
+        return [system.as_user(user, ["hermes", "update", "--no-backup", "--yes"])]
     if action == "system.restart":
         return [["shutdown", "-r", "+1", "Hearth restart in one minute"]]
     if action == "run":
         return [["/bin/sh", "-c", args["command"]]]
-    return None
+    if system.IS_MAC:
+        return system.mac_steps(action, args, config.get("primary_user"))
+    return system.linux_steps(action, args)
 
 
 def is_busy(run=subprocess.run):
-    for name in BUSY_PROCESSES:
+    for name in system.BUSY_PROCESSES:
         result = run(["pgrep", "-x", name], capture_output=True, text=True)
         if result.returncode == 0:
             return True

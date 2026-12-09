@@ -75,9 +75,12 @@ class MintTests(unittest.TestCase):
 class FakeSSH:
     staging = "/tmp/hearth-enroll.ABCDE12345"
 
-    def __init__(self, failure=None, remote_key=None):
+    def __init__(self, failure=None, remote_key=None, remote_os="Linux"):
         self.failure = failure
         self.remote_key = remote_key
+        self.remote_os = remote_os
+        if remote_os == "Darwin":
+            self.staging = "/private" + self.staging
         self.calls = []
         self.payload = None
         self.key = None
@@ -87,7 +90,7 @@ class FakeSSH:
         output = b""
         if "mktemp -d" in command:
             step = "staging"
-            output = (self.staging + "\n").encode("ascii")
+            output = (self.remote_os + "\n" + self.staging + "\n").encode("ascii")
         elif "cat >" in command and "admin-key.pub" in command:
             step = "key"
             self.key = data
@@ -96,11 +99,11 @@ class FakeSSH:
         elif "tar -xf" in command:
             step = "payload"
             self.payload = stdin.read()
-        elif command.startswith("sha256sum "):
+        elif command.startswith(("sha256sum ", "shasum -a 256 ")):
             step = "checksum"
             key = self.key if self.remote_key is None else self.remote_key
             output = hashlib.sha256(key).hexdigest().encode("ascii") + b"  admin-key.pub\n"
-        elif "install-linux.sh" in command:
+        elif "install-linux.sh" in command or "install-macos.sh" in command:
             step = "installer"
         elif command.endswith("hearth doctor"):
             step = "doctor"
@@ -145,6 +148,15 @@ class EnrollmentTests(unittest.TestCase):
                                ("--ssh-admin-key", "admin-key.pub")):
             self.assertEqual(installer[installer.index(option) + 1], remote.staging + "/" + suffix)
         self.assertEqual(shlex.split(commands[-1]), ["rm", "-rf", "--", remote.staging])
+
+    def test_darwin_uses_the_mac_installer_and_bsd_commands(self):
+        remote = FakeSSH(failure="installer", remote_os="Darwin")
+        self.run_enrollment(remote, "the installer failed")
+        self.assertIn("uname -s", remote.calls[0])
+        self.assertIn("mktemp -d", remote.calls[0])
+        self.assertIn("shasum -a 256 " + remote.staging + "/admin-key.pub", remote.calls)
+        self.assertIn("./installer/install-macos.sh", shlex.split(remote.calls[-2]))
+        self.assertEqual(shlex.split(remote.calls[-1]), ["rm", "-rf", remote.staging])
 
     def test_key_upload_failure_and_checksum_mismatch_stop_the_install(self):
         for remote, error in ((FakeSSH(failure="key"), "could not upload the admin public key"),

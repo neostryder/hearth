@@ -3,12 +3,11 @@ import json
 import os
 import socket
 import socketserver
-import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hearth import core, paths, policy, poller, store  # noqa: E402
+from hearth import core, paths, policy, poller, store, system  # noqa: E402
 
 MESSAGE_LIMIT = 65536
 
@@ -25,11 +24,6 @@ def build_core():
     return core.Core(load_config(), policy.load_policy(paths.POLICY_FILE))
 
 
-def peer_uid(connection):
-    data = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-    return struct.unpack("3i", data)[1]
-
-
 def answer(engine, raw, uid):
     try:
         message = json.loads(raw)
@@ -41,7 +35,7 @@ def answer(engine, raw, uid):
 def serve_stdio():
     connection = socket.socket(fileno=os.dup(0))
     raw = connection.makefile("rb").readline(MESSAGE_LIMIT)
-    reply = answer(build_core(), raw, peer_uid(connection))
+    reply = answer(build_core(), raw, system.peer_uid(connection))
     connection.sendall((json.dumps(reply) + "\n").encode("utf-8"))
 
 
@@ -52,7 +46,7 @@ def serve_dev(fake_root_uid):
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
             raw = self.rfile.readline(MESSAGE_LIMIT)
-            uid = peer_uid(self.request)
+            uid = system.peer_uid(self.request)
             if fake_root_uid is not None and uid == fake_root_uid:
                 try:
                     wants_root = bool(json.loads(raw).get("dev_root"))

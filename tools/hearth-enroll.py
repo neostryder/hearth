@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enroll one Linux computer: mint its Cresset source, copy Hearth over SSH, install it, and check it.
+"""Enroll one computer: mint its Cresset source, copy Hearth over SSH, install it, and check it.
 
 Run this on the owner's computer. The token goes from Cresset to the device over SSH and is never printed.
 """
@@ -17,8 +17,9 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,40}$")
-STAGING_PATTERN = re.compile(r"/tmp/hearth-enroll\.[A-Za-z0-9]{10}")
+STAGING_DIRS = {"Linux": "/tmp", "Darwin": "/private/tmp"}
 PAYLOAD_PATHS = ("src", "installer", "hermes-skill", "vendor", "README.md", "LICENSE")
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
 
 def fail(message):
@@ -28,7 +29,7 @@ def fail(message):
 
 def admin_token(command):
     if command:
-        result = subprocess.run(shlex.split(command), capture_output=True, text=True)
+        result = subprocess.run(shlex.split(command), capture_output=True, text=True, creationflags=NO_WINDOW)
         token = result.stdout.strip()
         if result.returncode != 0 or not token:
             fail("the admin token command failed or printed nothing")
@@ -40,7 +41,7 @@ def admin_token(command):
 
 
 def secret_from(command, label):
-    result = subprocess.run(shlex.split(command), capture_output=True, text=True)
+    result = subprocess.run(shlex.split(command), capture_output=True, text=True, creationflags=NO_WINDOW)
     value = result.stdout.strip()
     if result.returncode != 0 or not value:
         fail("the " + label + " command failed or printed nothing")
@@ -84,14 +85,14 @@ def mint_source(url, admin, name):
 
 def ssh(host, remote_command, data=None, *, stdin=None):
     return subprocess.run(["ssh", "-o", "BatchMode=yes", host, remote_command], input=data, stdin=stdin,
-                          capture_output=True)
+                          capture_output=True, creationflags=NO_WINDOW)
 
 
 def copy_payload(host, destination):
     files = [path for path in PAYLOAD_PATHS if os.path.exists(os.path.join(ROOT, path))]
     directory = shlex.quote(destination)
     with subprocess.Popen(["tar", "--exclude=.*", "--exclude=__pycache__", "-cf", "-"] + files,
-                          cwd=ROOT, stdout=subprocess.PIPE) as pack:
+                          cwd=ROOT, stdout=subprocess.PIPE, creationflags=NO_WINDOW) as pack:
         unpack = ssh(host, "mkdir " + directory + " && tar -xf - -C " + directory, stdin=pack.stdout)
     return pack.returncode == 0 and unpack.returncode == 0
 
@@ -150,10 +151,16 @@ def main():
 
     token = mint_source(options.cresset_url, admin_token(options.admin_token_command), source)
     print("minted " + source)
-    create = ssh(options.host, "umask 077; mktemp -d /tmp/hearth-enroll.XXXXXXXXXX")
-    staging = create.stdout.decode("utf-8", "replace").strip()
-    if not STAGING_PATTERN.fullmatch(staging):
+    create = ssh(options.host, 'umask 077; os=$(uname -s) || exit; printf "%s\\n" "$os"; '
+                 'case "$os" in Linux) tmp=/tmp;; Darwin) tmp=/private/tmp;; *) exit 1;; esac; '
+                 'mktemp -d "$tmp/hearth-enroll.XXXXXXXXXX"')
+    remote_os, _, staging = create.stdout.decode("utf-8", "replace").strip().partition("\n")
+    staging_dir = STAGING_DIRS.get(remote_os)
+    if staging_dir is None:
+        fail("could not detect a supported OS on " + options.host)
+    if not re.fullmatch(staging_dir + r"/hearth-enroll\.[A-Za-z0-9]{10}", staging):
         fail("could not create a private staging directory on " + options.host)
+    is_mac = remote_os == "Darwin"
     try:
         if create.returncode != 0:
             fail("could not create a private staging directory on " + options.host)
@@ -173,7 +180,8 @@ def main():
             upload = ssh(options.host, "cat > " + shlex.quote(key_path), key)
             if upload.returncode != 0:
                 fail("could not upload the admin public key to " + options.host)
-            checksum = ssh(options.host, "sha256sum -- " + shlex.quote(key_path))
+            checksum_command = "shasum -a 256 " if is_mac else "sha256sum -- "
+            checksum = ssh(options.host, checksum_command + shlex.quote(key_path))
             if checksum.returncode != 0:
                 fail("could not verify the admin public key on " + options.host)
             if checksum.stdout.partition(b" ")[0] != hashlib.sha256(key).hexdigest().encode("ascii"):
@@ -193,7 +201,9 @@ def main():
             flags.append("--no-hermes")
         if options.no_warp:
             flags.append("--no-warp")
-        install = ssh(options.host, "cd " + shlex.quote(payload_path) + " && sudo -n ./installer/install-linux.sh "
+        installer = "install-macos.sh" if is_mac else "install-linux.sh"
+        bash = "/bin/bash" if is_mac else "bash"
+        install = ssh(options.host, "cd " + shlex.quote(payload_path) + " && sudo -n " + bash + " ./installer/" + installer + " "
                       + shlex.join(flags))
         sys.stdout.write(install.stdout.decode("utf-8", "replace"))
         if install.returncode != 0:
@@ -204,7 +214,8 @@ def main():
         if check.returncode != 0:
             sys.stderr.write(check.stderr.decode("utf-8", "replace"))
     finally:
-        cleanup = ssh(options.host, "rm -rf -- " + shlex.quote(staging))
+        remove = "rm -rf " if is_mac else "rm -rf -- "
+        cleanup = ssh(options.host, remove + shlex.quote(staging))
         if cleanup.returncode != 0:
             print("error: could not remove the staging directory " + staging + " on " + options.host, file=sys.stderr)
     return check.returncode or cleanup.returncode

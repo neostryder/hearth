@@ -1,4 +1,4 @@
-Hearth lets a family member's Hermes assistant and the family's technical helper do administrator work on that person's Linux computer, and the right person approves the work before it runs. The helper runs as root under systemd and listens on the socket /run/hearth.sock. Programs reach it through the `hearth` command. The socket is owned by root with group `hearth` and mode 0660, so a person outside that group cannot open it. Only root and the primary user may send requests, and other accounts get "not allowed". Hearth needs Python 3.9 or newer and nothing outside the standard library. An installer sets it up in one step. Installers for macOS and Windows come later.
+Hearth lets a family member's Hermes assistant and the family's technical helper do administrator work on that person's Linux or macOS computer, and the right person approves the work before it runs. Programs reach the root helper through the `hearth` command. On Linux, systemd listens on /run/hearth.sock, and the socket is owned by root with group `hearth` and mode 0660. On macOS, launchd listens on /var/db/hearth/sock/hearth.sock, and its parent directory is owned by root with group `hearth` and mode 0750. Only root and the primary user may send requests. Hearth needs Python 3.9 or newer and nothing outside the standard library.
 
 ## Install
 
@@ -12,7 +12,17 @@ The installer creates the `hearth` group and adds the primary user to it. Every 
 
 The installer stages the new files and checks that they import before it swaps them in. It keeps the previous copy as hearth.old and restores that copy if a later step fails.
 
-To enroll one Linux computer from the owner's computer, run the enrollment script:
+On macOS 12 or newer, install the Command Line Tools for /usr/bin/python3, then run the macOS installer:
+
+```
+sudo /bin/bash ./installer/install-macos.sh --user NAME [--enable-nightly] [--wireguard-config FILE]
+```
+
+The macOS installer accepts the Linux options above and uses launchd. It can also set up a system WireGuard tunnel with Homebrew. It copies the Hermes skills that support macOS and queues a low priority Desktop build. You may need to turn on Remote Login in System Settings > General > Sharing. Homebrew, Cloudflare WARP, and Hermes Desktop each have their own OS and hardware requirements.
+
+When you reinstall on macOS, `--user` sets the primary user. Nightly maintenance keeps its current setting unless you pass `--enable-nightly`. Pass `--cresset-url` and `--cresset-token-file` together, and give `--ssh-admin-key` a single-line SSH public key. If the upstream Hermes installer or a Hermes model setting fails, the installer prints the command to retry.
+
+To enroll a Linux or macOS computer from the owner's computer, run the enrollment script:
 
 ```
 python tools/hearth-enroll.py HOST --user NAME --cresset-url URL [--device NAME] [--admin-token-command CMD] [--ssh-admin-key FILE] [--minimax-key-command CMD] [--warp-org NAME --warp-client-id ID --warp-secret-command CMD] [--plan]
@@ -20,15 +30,15 @@ python tools/hearth-enroll.py HOST --user NAME --cresset-url URL [--device NAME]
 
 The script mints a send-scope, owner-only Cresset source named hearth-DEVICE and writes its token to the device over SSH without printing it. It then copies Hearth to the device, runs the installer with sudo, and runs `hearth doctor`. Last, it deletes the token copy and the payload. The Cresset admin token comes from CRESSET_ADMIN_TOKEN or from the command given with `--admin-token-command`. With `--plan`, the script lists its steps and changes nothing. The device needs SSH key login and passwordless sudo.
 
-The hearth package, hearthd.py, and authkeys.py are in src/. The installer script and the systemd units are in installer/, the enrollment script is in tools/, and the Hermes skill is in hermes-skill/. The Cresset client is vendor/cresset_notify.py, and the tests are in tests/.
+The hearth package, hearthd.py, and authkeys.py are in src/. The installers, the systemd units, and the launchd plists are in installer/. The enrollment script is in tools/, and the Hermes skills are in hermes-skill/. The Cresset client is vendor/cresset_notify.py, and the tests are in tests/.
 
 ## How requests work
 
 A program asks for an action by name through `hearth`. Hearth accepts only these actions:
 
 - Diagnostics: `diag.disk`, `diag.uptime`, `diag.journal`, `diag.network`, `diag.services`, `diag.updates`, `diag.os`, `diag.games`
-- Updates: `update.os`, `update.flatpak`, `update.hermes`
-- Installs: `install.flatpak`, `install.package`
+- Updates: `update.os`, `update.flatpak` (Linux), `update.brew` (macOS), `update.hermes`
+- Installs: `install.flatpak` (Linux), `install.brew` (macOS), `install.package`
 - Messages: `notify.aaron`, which sends the administrator a short note through Cresset
 - `system.restart`
 - `run`, a custom shell command
@@ -47,15 +57,15 @@ When a request finishes, the completion notice carries the action, the exit stat
 
 The approval timer also sends a transactional heartbeat to Cresset once a day. If the timer cannot reach Cresset for 30 minutes while requests wait, it sends one warning notice, and it sends one more notice when Cresset answers again.
 
-The skill in hermes-skill/hearth tells Hermes to ask Hearth instead of using sudo, never to approve its own requests, how to work a problem, and how to message the administrator with `notify.aaron`. The skill in hermes-skill/linux-gaming covers Steam, Proton, and NVIDIA troubleshooting on an immutable gaming system. The installer copies every folder under hermes-skill/ into the person's Hermes skills.
+The skill in hermes-skill/hearth tells Hermes to ask Hearth instead of using sudo, never to approve its own requests, how to work a problem, and how to message the administrator with `notify.aaron`. The skill in hermes-skill/linux-gaming is Linux-only and covers Steam, Proton, and NVIDIA troubleshooting on an immutable gaming system. On macOS, `diag.games` reports that no game helper applies.
 
 ## Policy
 
-The policy file /etc/hearth/policy.json sets which actions run without waiting for approval. The default auto list covers all diagnostics, OS updates, Flatpak updates, and Hermes updates. It also covers installs from a short vetted Flatpak list and restarts between 02:00 and 05:00 local time. For each action that runs this way, the owner gets a transactional notice.
+The policy file /etc/hearth/policy.json sets which actions run without waiting for approval. The default auto list covers all diagnostics, OS updates, Flatpak updates, Homebrew updates, and Hermes updates. It also covers installs from short vetted Flatpak and Homebrew lists, and restarts between 02:00 and 05:00 local time. On macOS, `install.package` also uses Homebrew and waits for approval by default. The owner gets a transactional notice for each action that runs automatically.
 
 Setting `"self_approve": false` in the policy file makes every request outside the auto list wait for the owner in Cresset, so the person at the computer (and Hermes, which runs as that person) cannot approve it locally. Use this where the person is not technical and Hermes is the only way they ask for things.
 
-A restart is put off while a game, a video call, or Steam is running. Hearth checks for gamescope, reaper, or zoom processes to tell.
+Hearth puts off a restart while gamescope, reaper, or zoom is running on Linux, or while zoom.us or steam_osx is running on macOS.
 
 ## Pause and log
 
@@ -73,11 +83,12 @@ The optional SSH administrator account has not been tested under SELinux.
 
 ## Tests
 
-Run the unit tests, the installer test, and the end-to-end test:
+Run the unit tests, the installer tests, and the end-to-end test:
 
 ```
 python3 -m unittest discover -s tests
 sh tests/install-test.sh
+bash tests/install-macos-test.sh
 sh tests/e2e.sh
 ```
 

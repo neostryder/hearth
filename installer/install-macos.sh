@@ -1,0 +1,654 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+umask 022
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+payload="$here"
+prefix=""
+device=$(hostname -s 2>/dev/null || echo device)
+primary_user=""
+install_hermes=auto
+install_warp=auto
+warp_org=""
+warp_client_id=""
+warp_secret_file=""
+wireguard_config=""
+minimax_key_file=""
+enable_nightly=0
+owner_approval_only=0
+admin_key=""
+cresset_url=""
+cresset_token_file=""
+
+usage() {
+    cat <<'EOF'
+usage: install-macos.sh [options]
+  --user NAME              the person who uses this computer (required)
+  --device NAME            short name for this computer (default: hostname)
+  --payload DIR            folder holding src, vendor, hermes-skill and installer
+  --cresset-url URL        Cresset address for approval requests
+  --cresset-token-file F   file holding this device's Cresset send token
+  --ssh-admin-key FILE     public key that may sign in as hearth-admin
+  --enable-nightly         turn on nightly maintenance
+  --owner-approval-only    only the owner can approve requests outside the auto list
+  --hermes                 install Hermes and queue the low priority Desktop build
+                           (this is the default; --no-hermes skips it)
+  --minimax-key-file F     file holding a MiniMax API key; makes MiniMax-M4 the Hermes default
+  --warp-org NAME          Cloudflare Zero Trust team name for WARP
+  --warp-client-id ID      Access service token client id used to enroll WARP without a login
+  --warp-secret-file F     file holding that service token's client secret
+  --no-warp                do not install or start Cloudflare WARP
+  --wireguard-config FILE  install a system WireGuard tunnel from FILE
+  --prefix DIR             install under DIR without touching services (testing)
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --user|--device|--payload|--cresset-url|--cresset-token-file|--ssh-admin-key|--minimax-key-file|--warp-org|--warp-client-id|--warp-secret-file|--wireguard-config|--prefix)
+            case "${2-}" in
+                ""|-h|--*) echo "missing value for $1" >&2; usage >&2; exit 2 ;;
+            esac
+            ;;
+    esac
+    case "$1" in
+        --user) primary_user="$2"; shift 2 ;;
+        --device) device="$2"; shift 2 ;;
+        --payload) payload="$2"; shift 2 ;;
+        --cresset-url) cresset_url="$2"; shift 2 ;;
+        --cresset-token-file) cresset_token_file="$2"; shift 2 ;;
+        --ssh-admin-key) admin_key="$2"; shift 2 ;;
+        --enable-nightly) enable_nightly=1; shift ;;
+        --owner-approval-only) owner_approval_only=1; shift ;;
+        --hermes) install_hermes=1; shift ;;
+        --no-hermes) install_hermes=0; shift ;;
+        --minimax-key-file) minimax_key_file="$2"; shift 2 ;;
+        --warp-org) warp_org="$2"; shift 2 ;;
+        --warp-client-id) warp_client_id="$2"; shift 2 ;;
+        --warp-secret-file) warp_secret_file="$2"; shift 2 ;;
+        --no-warp) install_warp=0; shift ;;
+        --wireguard-config) wireguard_config="$2"; shift 2 ;;
+        --desktop) shift ;;
+        --prefix) prefix="$2"; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+fail() { echo "error: $*" >&2; exit 1; }
+say() { echo "-- $*"; }
+
+case "$primary_user" in
+    ""|[!A-Za-z0-9]*|*[!A-Za-z0-9_.-]*) fail "--user requires a valid account name" ;;
+esac
+[[ "$device" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,40}$ ]] \
+    || fail "--device requires 1 to 41 letters, digits, dots, underscores, or hyphens, starting with a letter or digit"
+if [ -n "$cresset_url$cresset_token_file" ]; then
+    [ -n "$cresset_url" ] && [ -n "$cresset_token_file" ] \
+        || fail "--cresset-url and --cresset-token-file go together"
+    [ -r "$cresset_token_file" ] || fail "cannot read the Cresset token file"
+fi
+if [ -n "$admin_key" ]; then
+    [ -f "$admin_key" ] && [ -r "$admin_key" ] || fail "cannot read the admin public key"
+    if ! awk '/PRIVATE KEY/ {exit 1} END {if (NR != 1) exit 1}' < "$admin_key" \
+        || ! ssh-keygen -l -f "$admin_key" >/dev/null 2>&1; then
+        fail "--ssh-admin-key requires a single-line SSH public key"
+    fi
+fi
+[ "$(uname -s)" = Darwin ] || fail "this installer is for macOS"
+if [ -z "$prefix" ]; then
+    [ "$(id -u)" -eq 0 ] || fail "run as root, for example with sudo"
+    primary_uid=$(id -u "$primary_user") || fail "no such user: $primary_user"
+    [ "$primary_uid" -ne 0 ] || fail "the primary user must not be root"
+    [ "$install_hermes" = auto ] && install_hermes=1
+    [ "$install_warp" = auto ] && install_warp=1
+else
+    mkdir -p "$prefix"
+    prefix=$(cd "$prefix" && pwd -P)
+    [ "$prefix" != / ] || fail "--prefix must be a test directory"
+fi
+for input in "$minimax_key_file" "$warp_secret_file" "$wireguard_config"; do
+    [ -z "$input" ] || { [ -r "$input" ] && [ -s "$input" ]; } || fail "cannot read a supplied secret file"
+done
+if [ -n "$warp_org$warp_client_id$warp_secret_file" ] && { [ -z "$warp_org" ] || [ -z "$warp_client_id" ] || [ -z "$warp_secret_file" ]; }; then
+    fail "--warp-org, --warp-client-id, and --warp-secret-file go together"
+fi
+python3=/usr/bin/python3
+"$python3" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || fail "install the Command Line Tools for Python 3.9 or newer"
+for needed in src/hearth src/hearthd.py src/authkeys.py vendor/cresset_notify.py installer/launchd hermes-skill; do
+    [ -e "$payload/$needed" ] || fail "payload is missing $needed"
+done
+
+lib="$prefix/usr/local/lib/hearth"
+bin="$prefix/usr/local/bin"
+etc="$prefix/etc/hearth"
+var="$prefix/var/db/hearth"
+logdir="$prefix/var/log/hearth"
+units="$prefix/Library/LaunchDaemons"
+wg_dir="$prefix/usr/local/etc/wireguard"
+
+require_trusted_paths() {
+    # These paths hold code or configuration that a system job uses as root.
+    "$python3" -s - "$@" <<'PY'
+import grp, os, pwd, sys
+from pathlib import Path
+
+admin = grp.getgrnam("admin").gr_gid
+trusted_groups = {admin, grp.getgrnam("wheel").gr_gid}
+args = sys.argv[1:]
+required = args[:1] == ["--required"]
+if required:
+    args = args[1:]
+for arg in args:
+    path = Path(arg)
+    if required and not path.is_file():
+        sys.exit("error: a system job needs a regular file at " + str(path))
+    for base in (path, path.resolve()):
+        for entry in (base, *base.parents):
+            if not entry.exists():
+                continue
+            info = entry.stat()
+            owner = pwd.getpwuid(info.st_uid)
+            if ((info.st_uid and admin not in os.getgrouplist(owner.pw_name, owner.pw_gid))
+                    or info.st_mode & 0o002
+                    or (info.st_mode & 0o020 and info.st_gid not in trusted_groups)):
+                sys.exit("error: a system job needs an administrator-controlled path: " + str(entry))
+PY
+}
+
+install_shared_dirs() {
+    local dir
+    for dir in "$@"; do
+        [ -d "$dir" ] || install -d -m 755 "$dir"
+    done
+}
+
+if [ -z "$prefix" ]; then
+    require_trusted_paths "$lib" "$bin" "$etc" "$var" "$logdir" "$units"
+fi
+install_shared_dirs "$(dirname "$lib")" "$bin" "$units"
+install -d -m 755 "$etc" "$var" "$logdir"
+install -d -m 700 "$etc/spool" "$var/requests"
+install -d -m 750 "$var/sock"
+
+backup="$lib.old"
+stage=""
+rollback=""
+file_count=0
+job_count=0
+files=()
+jobs=()
+jobs_loaded=()
+jobs_disabled=()
+
+save_file() {
+    local file="$1"
+    if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+        fail "expected a regular file at $file"
+    fi
+    files[$file_count]="$file"
+    if [ -f "$file" ]; then
+        cp -p "$file" "$rollback/$file_count"
+    fi
+    file_count=$((file_count + 1))
+}
+
+finish_install() {
+    local status="$1" i file label
+    trap '' INT TERM
+    trap - EXIT
+    set +e
+    if [ "$status" -ne 0 ]; then
+        for ((i=job_count-1; i>=0; i--)); do
+            launchctl bootout "system/${jobs[$i]}" >/dev/null 2>&1
+        done
+        for ((i=file_count-1; i>=0; i--)); do
+            file=${files[$i]}
+            if [ -f "$rollback/$i" ]; then
+                cp -p "$rollback/$i" "$file" || echo "error: cannot restore $file" >&2
+            else
+                rm -f "$file"
+            fi
+        done
+        # A signal can arrive after a rename completes and before the next shell command.
+        if [ -n "$stage" ] && [ ! -e "$stage" ]; then
+            rm -rf "$lib"
+        fi
+        if [ -e "$backup" ]; then
+            mv "$backup" "$lib" || echo "error: cannot restore the previous helper from $backup" >&2
+        fi
+        for ((i=0; i<job_count; i++)); do
+            label=${jobs[$i]}
+            if [ "${jobs_disabled[$i]}" -eq 1 ]; then
+                launchctl disable "system/$label"
+            else
+                launchctl enable "system/$label"
+            fi
+            if [ "${jobs_loaded[$i]}" -eq 1 ]; then
+                launchctl bootstrap system "$units/$label.plist" || echo "error: cannot restore $label" >&2
+            fi
+        done
+    elif [ -e "$backup" ]; then
+        rm -rf "$backup" || status=$?
+    fi
+    if [ -n "$stage" ]; then
+        rm -rf "$stage"
+    fi
+    if [ -n "$rollback" ]; then
+        rm -rf "$rollback"
+    fi
+    exit "$status"
+}
+
+save_job() {
+    local label="$1"
+    jobs[$job_count]="$label"
+    jobs_loaded[$job_count]=0
+    jobs_disabled[$job_count]=0
+    if launchctl print "system/$label" >/dev/null 2>&1; then
+        jobs_loaded[$job_count]=1
+    fi
+    if launchctl print-disabled system | grep -E "\"$label\"[[:space:]]*=>[[:space:]]*(disabled|true)" >/dev/null; then
+        jobs_disabled[$job_count]=1
+    fi
+    job_count=$((job_count + 1))
+    if [ "${jobs_loaded[$((job_count - 1))]}" -eq 1 ]; then
+        launchctl bootout "system/$label"
+    fi
+}
+
+deploy_job() {
+    local source="$1" enabled="$2" label
+    label=$(basename "$source" .plist)
+    save_file "$units/$label.plist"
+    if [ -z "$prefix" ]; then
+        save_job "$label"
+    fi
+    install -m 644 "$source" "$units/$label.plist"
+    if [ -z "$prefix" ]; then
+        if [ "$enabled" -eq 1 ]; then
+            launchctl enable "system/$label"
+            launchctl bootstrap system "$units/$label.plist"
+        else
+            launchctl disable "system/$label"
+        fi
+    fi
+}
+
+say "staging helper files"
+if [ -e "$backup" ]; then
+    [ ! -e "$lib" ] || fail "a previous install left a backup at $backup"
+    mv "$backup" "$lib"
+fi
+trap 'finish_install "$?"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+rollback=$(mktemp -d "$lib.rollback.XXXXXXXX")
+stage=$(mktemp -d "$lib.new.XXXXXXXX")
+chmod 755 "$stage"
+cp -R "$payload/src/hearth" "$stage/hearth"
+find "$stage/hearth" -name '__pycache__' -prune -exec rm -rf {} '+'
+install -m 755 "$payload/src/hearthd.py" "$stage/hearthd.py"
+install -m 755 "$payload/src/authkeys.py" "$stage/authkeys.py"
+install -m 644 "$payload/vendor/cresset_notify.py" "$stage/cresset_notify.py"
+chmod -R go-w "$stage"
+(cd "$stage" && PYTHONPATH="$PWD" "$python3" -s -B -c 'import hearthd, authkeys, cresset_notify; from hearth import cli')
+
+if [ -e "$lib" ]; then
+    mv "$lib" "$backup"
+fi
+mv "$stage" "$lib"
+save_file "$bin/hearth"
+HEARTH_LIB="$lib" "$python3" - "$bin/hearth" <<'PY'
+import os, shlex, sys
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    handle.write("#!/bin/sh\nPYTHONPATH=" + shlex.quote(os.environ["HEARTH_LIB"])
+                 + ' exec /usr/bin/python3 -s -m hearth.cli "$@"\n')
+os.chmod(sys.argv[1], 0o755)
+PY
+
+say "writing configuration"
+save_file "$etc/config.json"
+"$python3" - "$etc/config.json" "$device" "$primary_user" <<'PY'
+import json, sys
+path, device, user = sys.argv[1:4]
+try:
+    with open(path, encoding="utf-8") as handle:
+        config = json.load(handle)
+except FileNotFoundError:
+    config = {"device": device, "sender": "hearth-" + device}
+if config.get("primary_user") != user:
+    config["primary_user"] = user
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(config, handle, indent=2)
+PY
+
+if [ "$owner_approval_only" -eq 1 ]; then
+    save_file "$etc/policy.json"
+    "$python3" - "$etc/policy.json" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+try:
+    with open(path, "r", encoding="utf-8") as handle:
+        policy = json.load(handle)
+except FileNotFoundError:
+    policy = {}
+policy["self_approve"] = False
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(policy, handle, indent=2)
+os.chmod(path, 0o644)
+PY
+fi
+
+if [ -n "$cresset_url" ] && [ -n "$cresset_token_file" ]; then
+    for file in "$etc/cresset-token" "$etc/cresset.json"; do
+        save_file "$file"
+        if [ -f "$file" ]; then
+            save_file "$file.old"
+            install -m 600 "$file" "$file.old"
+        fi
+    done
+    if ! [ "$cresset_token_file" -ef "$etc/cresset-token" ]; then
+        install -m 600 "$cresset_token_file" "$etc/cresset-token"
+    fi
+    (umask 077
+     "$python3" - "$etc/cresset.json" "$cresset_url" "$etc/cresset-token" <<'PY'
+import json, os, sys
+path, url, token_path = sys.argv[1:4]
+config = {
+    "url": url,
+    "token_key": "hearth",
+    "secret_command": ["cat", token_path],
+    "default_mode": "cresset",
+    "timeout_seconds": 6,
+}
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(config, handle, indent=2)
+os.chmod(path, 0o600)
+PY
+    )
+elif [ ! -f "$etc/cresset.json" ]; then
+    say "no Cresset settings given, so approval requests will wait locally until they are set"
+fi
+
+if [ -n "$admin_key" ]; then
+    save_file "$etc/admin_authorized_keys"
+    if ! [ "$admin_key" -ef "$etc/admin_authorized_keys" ]; then
+        install -m 644 "$admin_key" "$etc/admin_authorized_keys"
+    fi
+fi
+
+if [ -n "$warp_client_id" ]; then
+    mdm_dir="$prefix/Library/Managed Preferences"
+    mdm="$mdm_dir/com.cloudflare.warp.plist"
+    install_shared_dirs "$mdm_dir"
+    save_file "$mdm"
+    "$python3" - "$warp_org" "$warp_client_id" "$warp_secret_file" "$rollback/warp.plist" <<'PY'
+import os, plistlib, sys
+org, client, source, destination = sys.argv[1:]
+with open(source, encoding="utf-8") as handle:
+    secret = handle.read().strip()
+fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "wb") as handle:
+    plistlib.dump({"organization": org, "auth_client_id": client, "auth_client_secret": secret,
+                   "service_mode": "warp", "auto_connect": 1, "onboarding": False,
+                   "switch_locked": False}, handle)
+PY
+    install -m 600 "$rollback/warp.plist" "$mdm"
+fi
+
+if [ -n "$prefix" ]; then
+    for label in helper poll maintenance; do
+        deploy_job "$payload/installer/launchd/com.hearth.$label.plist" 0
+    done
+    if [ -n "$wireguard_config" ]; then
+        [ -d "$wg_dir" ] || install -d -m 700 "$wg_dir"
+        save_file "$wg_dir/hearth.conf"
+        if ! [ "$wireguard_config" -ef "$wg_dir/hearth.conf" ]; then
+            install -m 600 "$wireguard_config" "$wg_dir/hearth.conf"
+        fi
+        deploy_job "$payload/installer/launchd/com.hearth.wireguard.plist" 0
+    fi
+    say "skipping the Hermes Desktop build under --prefix"
+    say "prefix install done, services untouched"
+    exit 0
+fi
+
+user_home=$(dscl . -read "/Users/$primary_user" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
+[ -n "$user_home" ] || fail "cannot find the primary user's home"
+user_path="/opt/homebrew/bin:/usr/local/bin:$user_home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+as_primary() {
+    sudo -n -u "$primary_user" -H env HOME="$user_home" PATH="$user_path" "$@"
+}
+
+say "installing services"
+dscl . -read /Groups/hearth >/dev/null 2>&1 || dseditgroup -o create -q hearth
+dseditgroup -o edit -a "$primary_user" -t user hearth
+chown root:hearth "$var/sock"
+chmod 750 "$var/sock"
+deploy_job "$payload/installer/launchd/com.hearth.helper.plist" 1
+poll=0
+[ ! -f "$etc/cresset.json" ] || poll=1
+deploy_job "$payload/installer/launchd/com.hearth.poll.plist" "$poll"
+if [ "$enable_nightly" -eq 0 ] && [ -f "$units/com.hearth.maintenance.plist" ]; then
+    nightly_state=$(launchctl print-disabled system)
+    if grep -Eq '"com\.hearth\.maintenance"[[:space:]]*=>[[:space:]]*(enabled|false)[[:space:],]*$' <<< "$nightly_state"; then
+        enable_nightly=1
+    fi
+fi
+deploy_job "$payload/installer/launchd/com.hearth.maintenance.plist" "$enable_nightly"
+
+if [ -n "$admin_key" ]; then
+    say "setting up the administrator account"
+    if ! id hearth-admin >/dev/null 2>&1; then
+        account=/Users/hearth-admin
+        uid=499
+        while id "$uid" >/dev/null 2>&1; do
+            uid=$((uid - 1))
+            [ "$uid" -ge 400 ] || fail "no unused system user ID for hearth-admin"
+        done
+        dscl . -create "$account" UniqueID "$uid"
+        dscl . -create "$account" PrimaryGroupID 20
+        dscl . -create "$account" UserShell /bin/zsh
+        dscl . -create "$account" NFSHomeDirectory /var/hearth-admin
+        dscl . -create "$account" Password '*'
+        dscl . -create "$account" GeneratedUID "$(uuidgen)"
+        dscl . -create "$account" IsHidden 1
+    fi
+    install -d -m 700 -o hearth-admin -g staff /var/hearth-admin
+    if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
+        dseditgroup -o edit -a hearth-admin -t user com.apple.access_ssh
+    fi
+    install_shared_dirs /etc/sudoers.d /etc/ssh/sshd_config.d
+    sudoers=/etc/sudoers.d/hearth-admin
+    save_file "$sudoers"
+    (umask 077; printf 'hearth-admin ALL=(ALL) NOPASSWD: ALL\n' > "$rollback/sudoers")
+    chmod 440 "$rollback/sudoers"
+    visudo -cf "$rollback/sudoers" >/dev/null
+    install -m 440 "$rollback/sudoers" "$sudoers"
+    if ! awk '$1 ~ /^[@#]includedir$/ && $2 ~ /^\/(private\/)?etc\/sudoers\.d\/?$/ {found=1} END {exit !found}' /etc/sudoers; then
+        save_file /etc/sudoers
+        printf '\n#includedir /private/etc/sudoers.d\n' >> /etc/sudoers
+    fi
+    visudo -c >/dev/null
+
+    sshd_config=/etc/ssh/sshd_config
+    if ! awk 'tolower($1) == "include" {for (i=2; i<=NF && $i !~ /^#/; i++) if ($i == "/etc/ssh/sshd_config.d/*" || $i == "/private/etc/ssh/sshd_config.d/*") found=1} END {exit !found}' "$sshd_config"; then
+        save_file "$sshd_config"
+        { printf 'Include /etc/ssh/sshd_config.d/*\n'; cat "$sshd_config"; } > "$rollback/sshd_config"
+        cat "$rollback/sshd_config" > "$sshd_config"
+    fi
+    dropin=/etc/ssh/sshd_config.d/50-hearth.conf
+    save_file "$dropin"
+    cat > "$dropin" <<'EOF'
+Match User hearth-admin
+    AuthorizedKeysFile none
+    AuthorizedKeysCommand /usr/bin/python3 -s /usr/local/lib/hearth/authkeys.py
+    AuthorizedKeysCommandUser root
+    AuthenticationMethods publickey
+    PasswordAuthentication no
+EOF
+    ssh-keygen -A
+    /usr/sbin/sshd -t || fail "the sshd configuration check failed"
+    /usr/sbin/sshd -T -C user=hearth-admin,host=localhost,addr=127.0.0.1 \
+        | grep -Fx 'authorizedkeyscommand /usr/bin/python3 -s /usr/local/lib/hearth/authkeys.py' >/dev/null \
+        || fail "sshd is not using the Hearth key command"
+    systemsetup -setremotelogin on >/dev/null 2>&1 \
+        || say "turn on Remote Login in System Settings > General > Sharing"
+fi
+
+say "adding the Hermes skills"
+for skill_dir in "$payload"/hermes-skill/*/; do
+    [ -f "$skill_dir/SKILL.md" ] || continue
+    if PYTHONPATH="$lib" "$python3" -s -B -c '
+import sys
+from hearth.system import skill_supports
+with open(sys.argv[1], encoding="utf-8") as handle:
+    sys.exit(not skill_supports(handle.read(), "macos"))
+' "$skill_dir/SKILL.md"; then
+        skill_dest="$user_home/.hermes/skills/devops/$(basename "$skill_dir")"
+        as_primary mkdir -p "$skill_dest"
+        tar -cf - -C "$skill_dir" . | as_primary tar -xf - -C "$skill_dest"
+    fi
+done
+
+queue_desktop() {
+    local build=com.hearth.hermes-desktop-build cleanup=com.hearth.hermes-desktop-cleanup
+    local state="$var/desktop-build"
+    if launchctl list "$build" 2>/dev/null | grep -q '"PID"'; then
+        say "a Hermes Desktop build is already queued"
+        return
+    fi
+    say "queuing the Hermes Desktop build at low priority"
+    install -d -m 700 -o "$primary_user" -g "$(id -gn "$primary_user")" "$state"
+    as_primary rm -f "$state/done"
+    "$python3" - "$rollback" "$units" "$state/done" "$primary_user" "$user_home" "$user_path" <<'PY'
+import os, plistlib, sys
+stage, units, done, user, home, path = sys.argv[1:]
+build = "com.hearth.hermes-desktop-build"
+cleanup = "com.hearth.hermes-desktop-cleanup"
+jobs = [
+    {"Label": build, "UserName": user, "Nice": 19, "LowPriorityIO": True, "RunAtLoad": True,
+     "EnvironmentVariables": {"HOME": home, "PATH": path}, "WorkingDirectory": home,
+     "ProgramArguments": ["/bin/sh", "-ec",
+                          'trap \'status=$?; printf "%s\\n" "$status" > "$1.tmp" && mv -f "$1.tmp" "$1"\' EXIT; '
+                          'mkdir -p .hermes/logs; hermes desktop --build-only >> .hermes/logs/desktop-build.log 2>&1',
+                          build, done]},
+    {"Label": cleanup, "StartInterval": 60,
+     "ProgramArguments": ["/bin/sh", "-ec",
+                          '[ -f "$1" ] || exit 0; /bin/launchctl bootout "system/$2" || true; '
+                          '/bin/rm -f "$3/$2.plist" "$3/$4.plist"; exec /bin/launchctl bootout "system/$4"',
+                          cleanup, done, build, units, cleanup]},
+]
+for job in jobs:
+    with open(os.path.join(stage, job["Label"] + ".plist"), "wb") as handle:
+        plistlib.dump(job, handle)
+PY
+    deploy_job "$rollback/$cleanup.plist" 1
+    deploy_job "$rollback/$build.plist" 1
+}
+
+if [ "$install_hermes" -eq 1 ]; then
+    say "installing Hermes for $primary_user with the upstream installer"
+    hermes_install='cd "$HOME" && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- --non-interactive'
+    if ! as_primary bash -o pipefail -c "$hermes_install"; then
+        echo "warning: the upstream Hermes installer failed for $primary_user" >&2
+        printf "To retry as %s, run bash -o pipefail -c '%s'\n" "$primary_user" "$hermes_install" >&2
+    fi
+    if [ -n "$minimax_key_file" ]; then
+        say "making MiniMax-M4 the Hermes default for $primary_user"
+        as_primary "$python3" -c '
+import os, re, sys
+key = sys.stdin.read().strip()
+path = os.path.join(os.environ["HOME"], ".hermes", ".env")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+try:
+    with open(path, encoding="utf-8") as handle:
+        lines = handle.read().split("\n")
+except FileNotFoundError:
+    lines = []
+lines = [line for line in lines if not re.match(r"MINIMAX_API_KEY=", line)]
+while lines and lines[-1] == "":
+    lines.pop()
+lines.append("MINIMAX_API_KEY=" + key)
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as handle:
+    handle.write("\n".join(lines) + "\n")
+os.chmod(path, 0o600)
+' < "$minimax_key_file"
+        if ! as_primary hermes config set model.provider minimax; then
+            echo "warning: setting the Hermes model provider failed for $primary_user" >&2
+            printf 'To retry as %s, run hermes config set model.provider minimax\n' "$primary_user" >&2
+        fi
+        if ! as_primary hermes config set model.default MiniMax-M4; then
+            echo "warning: setting the Hermes default model failed for $primary_user" >&2
+            printf 'To retry as %s, run hermes config set model.default MiniMax-M4\n' "$primary_user" >&2
+        fi
+    fi
+    queue_desktop
+fi
+
+find_brew() { PATH=/opt/homebrew/bin:/usr/local/bin command -v brew; }
+
+if [ -n "$wireguard_config" ]; then
+    brew=$(find_brew || true)
+    if [ -z "$brew" ]; then
+        if dsmemberutil checkmembership -U "$primary_user" -G admin | grep -q '^user is a member'; then
+            say "installing Homebrew for WireGuard"
+            as_primary env NONINTERACTIVE=1 bash -o pipefail -c 'curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh | bash' \
+                || say "Homebrew setup needs an administrator to run the Homebrew installer"
+            brew=$(find_brew || true)
+        fi
+    fi
+    if [ -z "$brew" ]; then
+        say "install Homebrew from https://brew.sh as an administrator, then rerun with --wireguard-config"
+    else
+        brew_bin=$(dirname "$brew")
+        require_trusted_paths "$brew" "$brew_bin" "$wg_dir" "$wg_dir/hearth.conf"
+        brew_owner=$(stat -L -f %Su "$brew")
+        dsmemberutil checkmembership -U "$brew_owner" -G admin | grep -q '^user is a member' \
+            || fail "the system WireGuard job needs an administrator-owned Homebrew installation"
+        sudo -n -u "$brew_owner" -H "$brew" install wireguard-tools
+        require_trusted_paths --required "$brew_bin/bash" "$brew_bin/wg" "$brew_bin/wg-quick" "$brew_bin/wireguard-go"
+        [ -d "$wg_dir" ] || install -d -m 700 -o root -g wheel "$wg_dir"
+        save_file "$wg_dir/hearth.conf"
+        if ! [ "$wireguard_config" -ef "$wg_dir/hearth.conf" ]; then
+            install -m 600 -o root -g wheel "$wireguard_config" "$wg_dir/hearth.conf"
+        fi
+        chmod 600 "$wg_dir/hearth.conf"
+        chown root:wheel "$wg_dir/hearth.conf"
+        "$python3" - "$payload/installer/launchd/com.hearth.wireguard.plist" "$rollback/com.hearth.wireguard.plist" "$brew_bin" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as handle:
+    job = plistlib.load(handle)
+job["ProgramArguments"][-1] = sys.argv[3]
+with open(sys.argv[2], "wb") as handle:
+    plistlib.dump(job, handle)
+PY
+        deploy_job "$rollback/com.hearth.wireguard.plist" 1
+    fi
+fi
+
+if [ "$install_warp" -eq 1 ]; then
+    warp_app="/Applications/Cloudflare WARP.app"
+    warp_cli=$(as_primary sh -c 'command -v warp-cli' || true)
+    if [ -n "$warp_cli" ] || [ -d "$warp_app" ]; then
+        say "Cloudflare WARP is already installed"
+    else
+        brew=$(find_brew || true)
+        if [ -z "$brew" ] || ! as_primary "$brew" install --cask cloudflare-warp; then
+            say "download and install the Cloudflare One Client macOS package if this Mac supports it"
+        fi
+        warp_cli=$(as_primary sh -c 'command -v warp-cli' || true)
+    fi
+    if [ -z "$warp_cli" ] && [ -x "$warp_app/Contents/Resources/warp-cli" ]; then
+        warp_cli="$warp_app/Contents/Resources/warp-cli"
+    fi
+    if [ -n "$warp_cli" ]; then
+        as_primary "$warp_cli" --accept-tos connect >/dev/null 2>&1 || say "start WARP from the Cloudflare One Client"
+    fi
+fi
+
+"$bin/hearth" ping
+say "done"
