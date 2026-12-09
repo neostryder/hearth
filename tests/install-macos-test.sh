@@ -186,7 +186,17 @@ defaults() {
 }
 uuidgen() { echo '33333333-4444-5555-6666-777777777777'; }
 visudo() { :; }
-sshd() { if [ "$1" = -T ]; then echo 'authorizedkeyscommand /usr/bin/python3 -s /usr/local/lib/hearth/authkeys.py'; fi; }
+sshd() {
+    if [ "$1" = -T ]; then
+        local key_command='/usr/bin/python3 -s /usr/local/lib/hearth/authkeys.py'
+        case "${TEST_SSHD_OUTPUT:-mixed}" in
+            mixed) printf '%s\n' "AuthorizedKeysCommand $key_command" 'AuthorizedKeysCommandUser root' 'AuthorizedKeysFile none' ;;
+            lower) printf '%s\n' "authorizedkeyscommand $key_command" 'authorizedkeyscommanduser root' 'authorizedkeysfile none' ;;
+            quoted) printf 'AuthorizedKeysCommand "%s"\n' "$key_command" ;;
+            wrong) echo 'AuthorizedKeysCommand "/usr/bin/python3 -s /usr/local/lib/hearth/Authkeys.py"' ;;
+        esac
+    fi
+}
 ssh-keygen() { if [ "$1" != -A ]; then command ssh-keygen "$@"; fi; }
 systemsetup() { :; }
 stat() {
@@ -422,7 +432,8 @@ EOF
     [ "$(cat "$record/Password")" = '*' ]
     [ -f "$TEST_ROOT/etc/ssh/sshd_config.d/50-hearth.conf" ]
 
-    TEST_DEFAULTS_WRITE=1 run_darwin --no-hermes --no-warp --ssh-admin-key "$work/key.pub" > "$work/admin-rerun.log" 2>&1
+    TEST_DEFAULTS_WRITE=1 TEST_SSHD_OUTPUT=lower run_darwin --no-hermes --no-warp \
+        --ssh-admin-key "$work/key.pub" > "$work/admin-rerun.log" 2>&1
     grep -qxF -- '-- done' "$work/admin-rerun.log"
     if grep -qF 'warning: could not add hearth-admin' "$work/admin-rerun.log"; then
         echo "the macOS installer warned after the HiddenUsersList fallback succeeded"
@@ -432,14 +443,25 @@ EOF
     [ "$(grep '^dscl create ' "$TEST_LOG" | grep -v ' IsHidden$')" = "$(printf 'dscl create UserShell\ndscl create NFSHomeDirectory\ndscl create Password')" ]
 
     mv "$record" "$record.before"
-    TEST_AUTO_GUID=0 run_darwin --no-hermes --no-warp --ssh-admin-key "$work/key.pub" > "$work/admin-fresh.log" 2>&1
+    TEST_AUTO_GUID=0 TEST_SSHD_OUTPUT=quoted run_darwin --no-hermes --no-warp \
+        --ssh-admin-key "$work/key.pub" > "$work/admin-fresh.log" 2>&1
     grep -qxF -- '-- done' "$work/admin-fresh.log"
     [ "$(cat "$record/UniqueID")" = 499 ]
     [ "$(cat "$record/GeneratedUID")" = 33333333-4444-5555-6666-777777777777 ]
     [ "$(grep -cFx 'defaults add hearth-admin' "$TEST_LOG")" -eq 2 ]
+
+    touch "$TEST_ROOT/usr/local/lib/hearth/previous-tree"
+    if TEST_SSHD_OUTPUT=wrong run_darwin --no-hermes --no-warp \
+        --ssh-admin-key "$work/key.pub" > "$work/admin-wrong-command.log" 2>&1; then
+        echo "the macOS installer accepted a wrong SSH key command"
+        exit 1
+    fi
+    grep -qxF 'error: sshd is not using the Hearth key command' "$work/admin-wrong-command.log"
+    [ -f "$TEST_ROOT/usr/local/lib/hearth/previous-tree" ]
 )
 echo "macOS standard user install and WireGuard preflight checks passed with Darwin shims"
 echo "macOS administrator resume, permission guidance, and WARP enrollment checks passed with Darwin shims"
+echo "macOS sshd keyword casing, quoted command, and wrong command rollback checks passed with Darwin shims"
 
 if [ "$(uname -s)" != Darwin ]; then
     echo "SKIP: macOS --prefix installation requires Darwin"

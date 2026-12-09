@@ -128,6 +128,15 @@ logdir="$prefix/var/log/hearth"
 units="$prefix/Library/LaunchDaemons"
 wg_dir="$prefix/usr/local/etc/wireguard"
 
+sshd_effective() {
+    /usr/sbin/sshd -T "$@" | LC_ALL=C awk '
+        match($0, /^[[:space:]]*[^[:space:]]+[[:space:]]+/) {
+            value = substr($0, RLENGTH + 1)
+            if (value ~ /^".*"$/) value = substr(value, 2, length(value) - 2)
+            print tolower($1) " " value
+        }'
+}
+
 directory_command() {
     local probe=0 output status=0
     if [ "$1" = --probe ]; then
@@ -629,7 +638,7 @@ Match User hearth-admin
 EOF
     ssh-keygen -A
     /usr/sbin/sshd -t || fail "the sshd configuration check failed"
-    /usr/sbin/sshd -T -C user=hearth-admin,host=localhost,addr=127.0.0.1 \
+    sshd_effective -C user=hearth-admin,host=localhost,addr=127.0.0.1 \
         | grep -Fx 'authorizedkeyscommand /usr/bin/python3 -s /usr/local/lib/hearth/authkeys.py' >/dev/null \
         || fail "sshd is not using the Hearth key command"
     systemsetup -setremotelogin on >/dev/null 2>&1 \
