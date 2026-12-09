@@ -7,7 +7,7 @@ import sys
 import time
 
 from . import actions, health, notify as notify_module, paths, policy as policy_module, store, system
-from .strings import TEXT, WHAT
+from .strings import TEXT, WHAT, admin_name
 
 EXPIRE_SECONDS = 86400
 PAUSE_LIMIT = 7 * 86400
@@ -15,10 +15,12 @@ LOG_LIMIT = 200
 DESCRIPTION_LIMIT = 1000
 
 
-def describe(action, args):
+def describe(action, args, config=None, policy=None):
     template = WHAT.get(action, action)
+    values = dict(args)
+    values["admin"] = admin_name(config, policy)
     try:
-        return template.format(**args)
+        return template.format(**values)
     except (KeyError, IndexError):
         return template
 
@@ -105,10 +107,17 @@ class Core:
             store.activity(self.line(item, TEXT["expired"]), now)
 
     def who_label(self, item):
+        if item["who"] == "admin":
+            return admin_name(self.config, self.policy, start=True)
         return TEXT["who_" + item["who"]]
 
+    def phrase(self, key, start=False):
+        return TEXT[key].format(admin=admin_name(self.config, self.policy, start=start))
+
     def line(self, item, tail):
-        asked = TEXT["asked"].format(who=self.who_label(item), what=describe(item["action"], item["args"]))
+        asked = TEXT["asked"].format(
+            who=self.who_label(item),
+            what=describe(item["action"], item["args"], self.config, self.policy))
         return asked + " " + tail
 
     def view(self, item):
@@ -118,7 +127,7 @@ class Core:
         return {
             "id": item["id"],
             "action": item["action"],
-            "what": describe(item["action"], item["args"]),
+            "what": describe(item["action"], item["args"], self.config, self.policy),
             "state": item["state"],
             "who": item["who"],
             "self_approvable": item["self_approvable"],
@@ -171,12 +180,12 @@ class Core:
             store.activity(self.line(item, TEXT["auto"]), now)
             self.launch(item["id"])
             return {"ok": True, **self.view(item)}
-        store.activity(self.line(item, TEXT["waiting"]), now)
-        title = self.sender + ": " + describe(action, args)
+        store.activity(self.line(item, self.phrase("waiting")), now)
+        title = self.sender + ": " + describe(action, args, self.config, self.policy)
         outcome = self.notifier.ask(self.sender, title, decision_detail(item),
                                     "hearth:" + self.device + ":" + item["id"])
         if outcome is None:
-            store.activity(TEXT["notify_skipped"], now)
+            store.activity(self.phrase("notify_skipped", start=True), now)
         with store.locked():
             item = store.load(item["id"])
             item["notified"] = outcome is not None and outcome.get("exit") == 0
@@ -213,11 +222,11 @@ class Core:
             if paused:
                 return paused
             if not by_admin and not item["self_approvable"]:
-                return {"ok": False, "error": TEXT["only_admin"]}
+                return {"ok": False, "error": self.phrase("only_admin")}
             item["state"] = "approved"
             item["approver"] = approver
             store.save(item)
-            tail = TEXT["approved_admin"] if by_admin else TEXT["approved_self"]
+            tail = self.phrase("approved_admin", start=True) if by_admin else TEXT["approved_self"]
             store.activity(self.line(item, tail), now)
         self.launch(item["id"])
         return {"ok": True, **self.view(item)}

@@ -12,7 +12,7 @@ PAUSED_REASON = "remote help was paused"
 def steps_for(action, args, config):
     if action == "diag.uptime":
         return [["uptime"]]
-    if action == "notify.aaron":
+    if action == "notify.admin":
         device = config.get("device", "this computer")
         return [["env", "CRESSET_CONFIG=" + paths.CRESSET_CONFIG, "python3",
                  os.path.join(paths.LIB, "cresset_notify.py"), "send",

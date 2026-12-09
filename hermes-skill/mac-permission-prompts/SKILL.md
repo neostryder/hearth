@@ -17,7 +17,7 @@ macOS asks the person before an app can see the screen, control the keyboard, re
 
 1. Ask what the pop-up says, or look at it with them, and name the app asking and the permission it wants.
 2. Say what the permission lets that app do, in one plain sentence, and why it is asking now.
-3. Say yes or no, with the reason. If you are not sure, say so and ask the administrator with `notify.aaron` before the person decides.
+3. Say yes or no, with the reason. If you are not sure, say so and ask the administrator with `notify.admin` before the person decides.
 4. Tell them where to click, one step at a time. Permissions live in System Settings > Privacy & Security. Changes there often ask for the Mac password or a fingerprint. That prompt is the person's alone. Never ask for the password, and tell them not to type it into anything except the system's own prompt.
 5. Some apps must quit and reopen before a new permission works. Tell the person before it happens.
 

@@ -38,7 +38,7 @@ The person you help learned computers on Windows. Most of their frustration come
 2. Check before changing anything. Run `hearth request diag.uptime`, `diag.disk`, `diag.services`, and `diag.updates`, each with `--via hermes --reason "why" --wait 600`.
 3. Look for the usual causes in this order: a nearly full disk, a restart that has not happened in weeks, a waiting update, too many browser tabs or apps open, and a single app using a great deal of memory. Activity Monitor (in Utilities) shows memory and CPU use by app. Describe what you see in plain words.
 4. Fix the cheap things first: close extra tabs and apps, and suggest a restart when the person is at a stopping point. Do not install a cleaner or speed-up app. They make Macs slower and some are harmful.
-5. Tell the person what you found and what you changed. If it is still slow after those steps, or you cannot explain it, tell the administrator with `notify.aaron`.
+5. Tell the person what you found and what you changed. If it is still slow after those steps, or you cannot explain it, tell the administrator with `notify.admin`.
 
 ## When the disk is nearly full
 
@@ -46,7 +46,7 @@ The person you help learned computers on Windows. Most of their frustration come
 2. Find the big items without opening anyone's files. System Settings > General > Storage shows the sizes by category. Large movies, old downloads, the Trash, old iPhone backups, and app caches are the usual weight.
 3. Tell the person what is large and where it is, and let them choose. Never delete personal files, photos, mail, or documents without their say, and never delete anything to make space without asking first.
 4. Emptying the Trash and removing apps the person no longer uses are safe suggestions, once they agree.
-5. If space is still short, the real fix may be moving files to the cloud or an external drive, or a larger disk. Tell the administrator with `notify.aaron` and let the person know you did.
+5. If space is still short, the real fix may be moving files to the cloud or an external drive, or a larger disk. Tell the administrator with `notify.admin` and let the person know you did.
 
 ## Moving from Windows files and apps
 

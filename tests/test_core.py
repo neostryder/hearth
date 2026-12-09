@@ -14,6 +14,7 @@ import sandbox  # noqa: E402
 TEMP = sandbox.TEMP
 
 from hearth import actions, core, paths, policy, store, system  # noqa: E402
+from hearth.strings import admin_name  # noqa: E402
 
 NOON = time.mktime((2026, 1, 5, 12, 0, 0, 0, 0, -1))
 ROOT_UID = 0
@@ -111,7 +112,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(store.load(reply["id"])["state"], "done")
         self.assertEqual(self.notifier.sent[0][1], "transactional")
 
-    def test_unvetted_request_waits_and_asks_aaron(self):
+    def test_unvetted_request_waits_and_asks_the_administrator(self):
         reply = self.ask("request", action="install.flatpak", args={"app": "com.example.Thing"}, via="hermes")
         self.assertEqual(reply["state"], "pending")
         self.assertEqual(self.launched, [])
@@ -131,7 +132,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(store.load(reply["id"])["state"], "pending")
         self.assertEqual(self.launched, [])
 
-    def test_grant_needs_root_and_lets_aaron_approve_anything(self):
+    def test_grant_needs_root_and_lets_the_administrator_approve_anything(self):
         reply = self.ask("request", action="run", args={"command": "id"})
         self.assertFalse(self.ask("grant", id=reply["id"])["ok"])
         granted = self.ask("grant", uid=ROOT_UID, id=reply["id"])
@@ -257,8 +258,8 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.runner.calls, [])
         self.assertIn("remote help was paused", store.tail(paths.ACTIVITY_LOG, 1)[0])
 
-    def test_message_to_aaron_goes_through_the_cresset_kit(self):
-        reply = self.ask("request", action="notify.aaron", args={"message": "Steam will not open"})
+    def test_message_to_the_administrator_goes_through_the_cresset_kit(self):
+        reply = self.ask("request", action="notify.admin", args={"message": "Steam will not open"})
         item = self.engine.run_request(reply["id"])
         self.assertEqual(item["state"], "done")
         argv = self.runner.calls[0]
@@ -348,6 +349,41 @@ class CoreTests(unittest.TestCase):
         self.ask("request", action="diag.disk")
         lines = store.tail(paths.ACTIVITY_LOG, 5)
         self.assertIn("check disk space", lines[0])
+
+    def test_admin_name_comes_from_config_or_policy(self):
+        self.assertEqual(admin_name({}), "the administrator")
+        self.assertEqual(admin_name({"admin_name": "  \n"}), "the administrator")
+        self.assertEqual(admin_name({"admin_name": 4}), "the administrator")
+        self.assertEqual(admin_name(None), "the administrator")
+        self.assertEqual(admin_name({"admin_name": "  Casey\nLee "}), "Casey Lee")
+        self.assertEqual(admin_name({"admin_name": "the administrator"}, start=True), "The administrator")
+        self.assertEqual(admin_name({"admin_name": " "}, {"admin_name": "Pat"}), "Pat")
+        self.assertEqual(admin_name({"admin_name": "Casey"}, {"admin_name": "Pat"}), "Casey")
+        self.assertEqual(core.describe("notify.admin", {"message": "hi"}), "send the administrator a message")
+        self.assertEqual(core.describe("notify.admin", {"message": "hi"}, {"admin_name": "Casey"}),
+                         "send Casey a message")
+
+        reply = self.ask("request", action="run", args={"command": "id"})
+        self.assertIn("Waiting for the administrator to approve it.", store.tail(paths.ACTIVITY_LOG, 1)[0])
+        self.assertEqual(self.ask("approve", id=reply["id"])["error"],
+                         "Only the administrator can approve that one.")
+        note = self.ask("request", action="notify.admin", args={"message": "hello"})
+        self.assertEqual(note["what"], "send the administrator a message")
+
+        self.engine.policy["admin_name"] = "Pat"
+        waiting = self.ask("request", action="install.package", args={"name": "example"})
+        self.assertIn("Waiting for Pat to approve it.", store.tail(paths.ACTIVITY_LOG, 1)[0])
+
+        self.engine.config["admin_name"] = "Casey"
+        self.engine.notifier.ask = lambda *args: None
+        root_reply = self.ask("request", uid=ROOT_UID, action="install.flatpak", args={"app": "com.example.Thing"})
+        self.assertIn("Casey asked to install com.example.Thing. Waiting for Casey to approve it.",
+                      store.tail(paths.ACTIVITY_LOG, 2)[0])
+        self.assertIn("Casey was not told because the notice channel is not set up.",
+                      store.tail(paths.ACTIVITY_LOG, 1)[0])
+        self.assertEqual(root_reply["what"], "install com.example.Thing")
+        self.ask("grant", uid=ROOT_UID, id=waiting["id"])
+        self.assertIn("Casey approved it.", store.tail(paths.ACTIVITY_LOG, 1)[0])
 
     def test_status_and_pending_views(self):
         reply = self.ask("request", action="install.flatpak", args={"app": "com.example.Thing"})

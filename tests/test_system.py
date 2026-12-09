@@ -35,8 +35,8 @@ class SystemTests(unittest.TestCase):
         for mac, home, expected in (
             (False, "/home/test", ["runuser", "-u", "test", "--", "env", "HOME=/home/test",
                                    "PATH=/home/test/.local/bin:/usr/local/bin:/usr/bin:/bin"]),
-            (True, "/Users/test", ["/usr/bin/sudo", "-n", "-u", "test", "-H", "env", "HOME=/Users/test",
-                                   "PATH=/opt/homebrew/bin:/usr/local/bin:/Users/test/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"]),
+            (True, "/var/test-home", ["/usr/bin/sudo", "-n", "-u", "test", "-H", "env", "HOME=/var/test-home",
+                                   "PATH=/opt/homebrew/bin:/usr/local/bin:/var/test-home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"]),
         ):
             with self.subTest(mac=mac), patch.object(system, "IS_MAC", mac), \
                     patch.object(system, "user_home", return_value=home):
@@ -101,7 +101,7 @@ class SystemTests(unittest.TestCase):
             ("diag.os", {}, [["cat", "/etc/os-release"], ["uname", "-r"]], [["sw_vers"], ["uname", "-r"]]),
             ("diag.games", {}, [["sh", "-c", system.GAMES_REPORT]],
              [["printf", "%s\\n", "No game helper is installed on this Mac."]]),
-            ("notify.aaron", {"message": "hello"}, notice, notice),
+            ("notify.admin", {"message": "hello"}, notice, notice),
             ("update.os", {}, [["rpm-ostree", "upgrade"]], [["softwareupdate", "--install", "--recommended"]]),
             ("update.flatpak", {}, [["flatpak", "update", "-y", "--noninteractive"]], None),
             ("update.brew", {}, None, [as_test + [brew, "update"], as_test + [brew, "upgrade"]]),
@@ -128,7 +128,7 @@ class SystemTests(unittest.TestCase):
         config = {"primary_user": "test"}
         updated = SimpleNamespace(returncode=0, stdout="updated", stderr="")
         failed = SimpleNamespace(returncode=1, stdout="", stderr="failed")
-        for mac, home in ((False, "/home/test"), (True, "/Users/test")):
+        for mac, home in ((False, "/home/test"), (True, "/var/test-home")):
             with self.subTest(mac=mac), patch.object(system, "IS_MAC", mac), \
                     patch.object(system, "user_home", return_value=home):
                 update, placement = actions.steps_for("update.hermes", {}, config)
