@@ -6,7 +6,7 @@ WHAT = {
     "diag.services": "check for failed background services",
     "diag.updates": "check for waiting updates",
     "diag.os": "read the system version",
-    "diag.games": "check the game helper status",
+    "diag.games": "check whether a game is running and AI is paused",
     "notify.admin": "send {admin} a message",
     "update.os": "download system updates",
     "update.flatpak": "update apps",
@@ -22,11 +22,10 @@ WHAT = {
 TEXT = {
     "who_hermes": "Hermes",
     "who_user": "You",
-    "who_admin": "{Admin}",
     "asked": "{who} asked to {what}.",
     "auto": "It is on the pre-approved list, so it ran without waiting.",
     "waiting": "Waiting for {admin} to approve it.",
-    "approved_admin": "{Admin} approved it.",
+    "approved_admin": "{admin} approved it.",
     "approved_self": "You approved it.",
     "denied": "It was turned down.",
     "expired": "Nobody answered in time, so it was dropped.",
@@ -44,7 +43,7 @@ TEXT = {
     "no_request": "No request with that number.",
     "not_pending": "That request is not waiting for an answer.",
     "need_root": "That needs administrator rights.",
-    "notify_skipped": "{Admin} was not told because the notice channel is not set up.",
+    "notify_skipped": "{admin} was not told because the notice channel is not set up.",
     "doctor_running": "Hearth is running on {device}.",
     "doctor_paused": "Hearth is paused until {until}.",
     "doctor_not_paused": "Hearth is not paused.",
@@ -70,16 +69,20 @@ TEXT = {
     "recovered_body": "The approval check on {device} reached Cresset again.",
 }
 
+DEFAULT_ADMIN_NAME = "the administrator"
 
-DEFAULT_ADMIN = "the administrator"
 
-
-def voice(admin):
-    """Return the message tables with the administrator's name filled in."""
-    name = (admin or DEFAULT_ADMIN).replace("{", "").replace("}", "").strip() or DEFAULT_ADMIN
-    capital = name[:1].upper() + name[1:]
-
-    def fill(table):
-        return {key: value.replace("{admin}", name).replace("{Admin}", capital) for key, value in table.items()}
-
-    return fill(TEXT), fill(WHAT)
+def admin_name(*sources, start=False):
+    name = DEFAULT_ADMIN_NAME
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        value = source.get("admin_name")
+        if isinstance(value, str):
+            cleaned = " ".join(value.split())
+            if cleaned:
+                name = cleaned
+                break
+    if start:
+        return name[:1].upper() + name[1:]
+    return name
