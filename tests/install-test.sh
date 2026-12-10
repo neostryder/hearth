@@ -85,7 +85,7 @@ cmp "$work/initial-token" "$etc/cresset-token.old"
 for f in cresset.json cresset-token cresset.json.old cresset-token.old; do
     [ "$(stat -c '%a:%u' "$etc/$f")" = "600:$(id -u)" ]
 done
-echo "rollback restored the previous Cresset settings"
+echo "rollback restored the previous relay settings"
 
 sed -E \
     -e 's@^(lib|bin|etc|var|logdir|units|mdm_dir)="\$prefix@\1="$TEST_ROOT$prefix@' \

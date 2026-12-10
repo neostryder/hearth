@@ -81,7 +81,7 @@ The activity log records requests and their outcomes. The action log at `/var/lo
 
 The administrator can add `notify_command` to `/etc/hearth/config.json` without reinstalling. The setting takes a JSON array of strings that starts with an absolute executable path. Hearth appends one argument containing the notice title and body. A pending notice includes the request ID, the action and its arguments, and the requester reason labeled as untrusted and shortened to 200 characters. If a custom command and reason make the description longer than 1000 characters, Hearth keeps 600 characters of the command and includes its original length and a shortened SHA-256 hash. Hearth runs the command as root, without a shell, with a five-second timeout, closed input, and discarded output. The notice command has no role in approving or denying requests.
 
-Both the configuration file and its directory must belong to root and allow writes only by root. The configuration file and its directory must be real filesystem entries rather than symlinks. The administrator must use a trusted executable and fixed arguments that treat the final argument as data. Request text is untrusted and can appear in process arguments, messages, and logs. The administrator should keep credentials out of hook arguments and requests.
+Both the configuration file and its directory must belong to root and allow writes only by root. The configuration file and its directory must be real filesystem entries rather than symlinks. The hook executable and every directory traversed to reach it, including through symlinks, must be owned by root and must disallow group and world writes. The administrator must keep any scripts or other code that the hook loads under root control and use fixed arguments that treat the final argument as data. Request text is untrusted and can appear in process arguments, messages, and logs. The administrator should keep credentials out of hook arguments and requests.
 
 Each example is a complete setting in a JSON object. The administrator adds one setting to the existing configuration and adjusts the executable paths or destination for the host.
 
@@ -121,7 +121,7 @@ Run `hearth pause 2h` to stop every new request and approval for two hours. `hea
 
 To see what Hearth has done, run `hearth log` or open /var/log/hearth/activity.log. That log is mode 0644, in plain language, and anyone on the computer can read it. A structured log is kept in /var/log/hearth/actions.jsonl with mode 0640.
 
-Run `hearth doctor` for a health check. If the helper is not running, the command says so and prints no check lines. When it answers, each line starts with OK, WARN, or FAIL. Doctor reports whether Hearth is running or paused, whether the `hearth` group exists, and how many requests are waiting. With a valid notice command, it reports when the last heartbeat went out. It warns when the notice command setting is invalid or the configuration's ownership or permissions are unsafe.
+Run `hearth doctor` for a health check. If the helper is not running, the command says so and prints no check lines. When it answers, each line starts with OK, WARN, or FAIL. Doctor reports whether Hearth is running or paused, whether the `hearth` group exists, and how many requests are waiting. With a valid notice command, it reports when the last heartbeat went out. Doctor checks the hook without running it and warns about missing or non-executable programs and unsafe ownership or permissions.
 
 ## Limits
 

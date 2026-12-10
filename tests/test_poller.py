@@ -28,6 +28,9 @@ class PollerTests(unittest.TestCase):
         configured = patch.object(poller.notify, "configured", return_value=True)
         configured.start()
         self.addCleanup(configured.stop)
+        adapter = patch.object(poller.notify, "adapter_present", return_value=True)
+        adapter.start()
+        self.addCleanup(adapter.stop)
         self.launched = []
         self.engine = core.Core({"device": "box"}, policy.DEFAULT_POLICY, notifier=Notifier(),
                                 launch=self.launched.append, clock=lambda: 1767614400, operator_uid=1000)
@@ -46,6 +49,10 @@ class PollerTests(unittest.TestCase):
     def test_open_decision_changes_nothing(self):
         self.assertEqual(self.run_poll([self.decision()])["settled"], 0)
         self.assertEqual(store.load(self.request_id)["state"], "pending")
+
+    def test_malformed_decisions_cannot_interrupt_processing(self):
+        decisions = [None, {"external_ref": []}, self.decision(state="answered", option_id="approve")]
+        self.assertEqual(self.run_poll(decisions)["settled"], 1)
 
     def test_approve_answer_approves_as_the_administrator(self):
         self.assertEqual(self.run_poll([self.decision(state="answered", option_id="approve")])["settled"], 1)
@@ -102,6 +109,13 @@ class PollerTests(unittest.TestCase):
 
 
 class TransportTests(unittest.TestCase):
+    def test_invalid_decision_responses_are_treated_as_unavailable(self):
+        with patch.object(poller, "read_settings", return_value=("https://example.test", "dummy")), \
+                patch.object(poller.urllib.request, "build_opener") as build:
+            for invalid in (b'[]', b'{"decisions": {}}', b'{}'):
+                build.return_value.open.return_value = io.BytesIO(invalid)
+                self.assertIsNone(poller.fetch_decisions())
+
     def test_untrusted_schemes_are_refused_before_opening(self):
         for url in ("http://example.test", "http://localhost.example.test", "file:///example", "https:///example"):
             with self.subTest(url=url), patch.object(poller, "read_settings", return_value=(url, "dummy")):

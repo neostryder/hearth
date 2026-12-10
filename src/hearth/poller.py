@@ -45,7 +45,10 @@ def fetch_decisions():
             headers={"Authorization": "Bearer " + token, "Accept": "application/json", "User-Agent": "hearth-device/1"},
         )
         with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
-            return json.load(response).get("decisions", [])
+            body = json.load(response)
+        decisions = body.get("decisions") if isinstance(body, dict) else None
+        if isinstance(decisions, list):
+            return decisions
     except urllib.error.HTTPError as error:
         error.close()
         return None
@@ -58,13 +61,15 @@ def reference(device, request_id):
 
 
 def poll(engine, fetch=fetch_decisions, drain=True):
-    outcome = settle(engine, fetch, drain) if notify.configured() else None
+    outcome = settle(engine, fetch, drain) if notify.configured() and notify.adapter_present() else None
     if outcome is not None:
         health.track(engine, outcome, engine.clock())
-    elif notify.command_from(engine.config):
-        now = engine.clock()
-        engine.expire(now)
-        health.track(engine, None, now)
+    else:
+        command = notify.command_from(engine.config)
+        if command and notify.executable_problem(command[0]) is None:
+            now = engine.clock()
+            engine.expire(now)
+            health.track(engine, None, now)
     return outcome
 
 
@@ -78,7 +83,8 @@ def settle(engine, fetch, drain):
     decisions = fetch()
     if decisions is None:
         return {"checked": len(waiting), "settled": 0, "error": "The notification relay did not answer."}
-    by_ref = {item.get("external_ref"): item for item in decisions}
+    by_ref = {item["external_ref"]: item for item in decisions
+              if isinstance(item, dict) and isinstance(item.get("external_ref"), str)}
     settled = 0
     for item in waiting:
         decision = by_ref.get(reference(engine.device, item["id"]))
