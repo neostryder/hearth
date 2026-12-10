@@ -2,6 +2,16 @@
 
 Hearth is a root helper for one person's Linux or macOS computer. A program running as that person, usually an assistant, asks for administrator work, Hearth holds the request, and an administrator approves it before it runs. The service is socket-activated Python. It needs Python 3.9 or newer and uses only the standard library.
 
+## Quick start
+
+On Linux, run these commands from the checkout as the account that will use Hearth. On macOS, use `installer/install-macos.sh` in the first command after installing the Command Line Tools.
+
+```sh
+sudo bash installer/install-linux.sh --user "$(id -un)" --no-hermes --no-warp
+sudo hearth doctor
+sudo hearth request diag.os --wait 15
+```
+
 The `hearth` command sends one JSON line over a Unix socket, and `hearthd.py` answers that connection. On Linux, systemd listens on `/run/hearth.sock`. `installer/systemd/hearth.socket` sets `SocketGroup=hearth` and `SocketMode=0660` and leaves `SocketUser=` unset. In system context, systemd's default for an unset socket user is root. On macOS, launchd listens on `/var/db/hearth/sock/hearth.sock` with `SockPathMode` 438, which is octal 0666. The installer makes the parent directory root:`hearth` and mode 0750, and that directory is what keeps other accounts away from the socket. The daemon answers `ping` for any peer that can open the socket. Every other operation is accepted only from uid 0 or from the uid of `primary_user` in `/etc/hearth/config.json`. The installer adds that user to the `hearth` group. Root and members of that group can open the Linux socket.
 
 Hearth runs an approved action as root. It does not sandbox the command. The default policy runs diagnostics, operating-system updates, Flatpak updates, Homebrew updates, Hermes updates, and `notify.admin` without asking. Root can approve any pending action, including `run`. Output kept for `hearth status ID` replaces a line that matches a simple secret pattern and keeps the last 4000 characters. A pause stops the optional `hearth-admin` SSH key from being offered to new logins. That account, when it is installed, has passwordless sudo, and a pause does not close an SSH session that is already open. That SSH setup has not been tested under SELinux. This file is the operator guide. `SECURITY.md` says how to report a vulnerability, and the assistant skills are in `hermes-skill/`.
@@ -11,7 +21,7 @@ Hearth runs an approved action as root. It does not sandbox the command. The def
 Run the Linux installer as root:
 
 ```
-sudo ./installer/install-linux.sh --user NAME [--device NAME] [--admin-name NAME] [--ssh-admin-key FILE] [--enable-nightly] [--owner-approval-only] [--minimax-key-file FILE] [--warp-org NAME --warp-client-id ID --warp-secret-file FILE] [--no-hermes] [--no-warp]
+sudo bash installer/install-linux.sh --user NAME [--device NAME] [--admin-name NAME] [--ssh-admin-key FILE] [--enable-nightly] [--owner-approval-only] [--minimax-key-file FILE] [--warp-org NAME --warp-client-id ID --warp-secret-file FILE] [--no-hermes] [--no-warp]
 ```
 
 The installer creates the `hearth` group and adds the primary user to it. Without `--prefix`, it also installs Cloudflare WARP and runs Hermes's upstream installer for that user. `--no-warp` and `--no-hermes` skip them. The Linux installer then queues a Hermes Desktop build at nice 19 with idle I/O. The build waits until `pgrep` no longer sees `reaper` launching a Steam app (`SteamLaunch AppId=`). It does not wait for every Steam process. `--warp-org`, `--warp-client-id`, and `--warp-secret-file` enroll WARP into a Zero Trust team without a login, and `--minimax-key-file` makes MiniMax-M4 the default Hermes model. Secret files are read once and never printed. `--prefix DIR` writes the files under DIR, skips WARP and Hermes, and does not start services.
@@ -29,6 +39,12 @@ The macOS installer accepts the Linux options above and uses launchd. It copies 
 An administrator can run the macOS installer through sudo with `--user NAME` to set up Hearth for a standard account, and Hermes runs as that account. If a Homebrew prefix is already present, the installer records its non-root owner as `brew_user` in `/etc/hearth/config.json`. If Homebrew is not installed, it records the administrator who ran sudo when that account is an administrator, or the primary user when that user is an administrator. If neither qualifies, the Homebrew steps are skipped. Hearth uses `brew_user` for Homebrew actions.
 
 When you reinstall on macOS, `--user` sets the primary user. Nightly maintenance keeps its current setting unless you pass `--enable-nightly`. The `--ssh-admin-key` option takes a single-line SSH public key. If the upstream Hermes installer or a Hermes model setting fails, the installer prints the command to retry.
+
+### Upgrade
+
+Before upgrading, replace `notify.aaron` with `notify.admin` in callers and in the saved `auto_actions` list in `/etc/hearth/policy.json`. Then rerun the installer to update the installed files and skills. Any pending requests using the retired action name should be resubmitted with `notify.admin`.
+
+A reinstall preserves an existing notification relay and its adapter when the relay options are omitted. To switch to local-only approval, move the relay configuration JSON out of `/etc/hearth` before rerunning the installer. The relay configuration contains the `url` and `secret_command` fields. Keep the moved file and its token file accessible only to root. With local-only approval, the administrator uses `sudo hearth status ID`, `sudo hearth approve ID`, and `sudo hearth deny ID`.
 
 To enroll a Linux or macOS computer from the owner's computer, run the enrollment script:
 

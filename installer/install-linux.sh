@@ -42,6 +42,14 @@ EOF
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --user|--device|--payload|--cresset-url|--cresset-token-file|--ssh-admin-key|--minimax-key-file|--warp-org|--warp-client-id|--warp-secret-file|--prefix)
+            if [ $# -lt 2 ] || [[ "$2" = --* ]]; then
+                usage >&2
+                exit 2
+            fi
+            ;;
+    esac
+    case "$1" in
         --user) primary_user="$2"; shift 2 ;;
         --device) device="$2"; shift 2 ;;
         --admin-name) admin_name="$2"; shift 2 ;;
@@ -122,6 +130,8 @@ install -d -m 700 "$var/requests"
 
 backup="$lib.old"
 stage=""
+launcher_stage=""
+launcher_replaced=0
 installed=0
 backed_up=0
 socket_restarted=0
@@ -142,6 +152,13 @@ finish_install() {
     trap - ERR EXIT
     set +e
     if [ "$status" -ne 0 ]; then
+        if [ "$launcher_replaced" -eq 1 ]; then
+            if [ -e "$launcher_stage/previous" ] || [ -L "$launcher_stage/previous" ]; then
+                mv -fT -- "$launcher_stage/previous" "$bin/hearth"
+            else
+                rm -f -- "$bin/hearth"
+            fi
+        fi
         if [ "$cresset_changed" -eq 1 ]; then
             restore_cresset_file "$etc/cresset-token" "$cresset_token_saved"
             restore_cresset_file "$etc/cresset.json" "$cresset_config_saved"
@@ -162,6 +179,9 @@ finish_install() {
     if [ -n "$stage" ]; then
         rm -rf -- "$stage"
     fi
+    if [ -n "$launcher_stage" ]; then
+        rm -rf -- "$launcher_stage"
+    fi
     exit "$status"
 }
 
@@ -179,8 +199,13 @@ find "$stage/hearth" -type f -exec chmod 644 {} +
 install -m 755 "$payload/src/hearthd.py" "$stage/hearthd.py"
 install -m 755 "$payload/src/authkeys.py" "$stage/authkeys.py"
 install -m 755 "$payload/installer/place-desktop.sh" "$stage/place-desktop.sh"
-if [ -f "$payload/vendor/cresset_notify.py" ]; then
-    install -m 644 "$payload/vendor/cresset_notify.py" "$stage/cresset_notify.py"
+adapter="$payload/vendor/cresset_notify.py"
+if [ ! -f "$adapter" ] && [ -f "$etc/cresset.json" ]; then
+    adapter="$lib/cresset_notify.py"
+    [ -f "$adapter" ] || fail "the existing notification relay needs an adapter in the payload"
+fi
+if [ -f "$adapter" ]; then
+    install -m 644 "$adapter" "$stage/cresset_notify.py"
     (cd "$stage" && PYTHONPATH="$PWD" python3 -s -B -c 'import cresset_notify')
 fi
 chmod -R go-w "$stage"
@@ -193,14 +218,18 @@ fi
 mv -T -- "$stage" "$lib"
 installed=1
 
-cat > "$bin/hearth" <<'EOF'
-#!/bin/sh
-PYTHONPATH=/usr/local/lib/hearth exec /usr/bin/python3 -s -m hearth.cli "$@"
-EOF
-chmod 755 "$bin/hearth"
-if [ -n "$prefix" ]; then
-    sed -i "s#/usr/local/lib/hearth#$lib#" "$bin/hearth"
+launcher_stage=$(mktemp -d "$bin/.hearth.XXXXXXXX")
+if [ -e "$bin/hearth" ] || [ -L "$bin/hearth" ]; then
+    cp -pP -- "$bin/hearth" "$launcher_stage/previous"
 fi
+python3 -I -B - "$launcher_stage/hearth" "$lib/hearth/cli.py" <<'PY'
+import os, shlex, sys
+with open(sys.argv[1], "w", encoding="utf-8") as handle:
+    handle.write("#!/bin/sh\nexec /usr/bin/python3 -I -B " + shlex.quote(sys.argv[2]) + ' "$@"\n')
+os.chmod(sys.argv[1], 0o755)
+PY
+mv -fT -- "$launcher_stage/hearth" "$bin/hearth"
+launcher_replaced=1
 
 say "writing configuration"
 if [ ! -f "$etc/config.json" ]; then
@@ -352,9 +381,13 @@ as_primary() (
 skills_root="$(getent passwd "$primary_user" | cut -d: -f6)/.hermes/skills/devops"
 say "adding the Hermes skills"
 for skill_dir in "$payload"/hermes-skill/*/; do
-    skill_name=$(basename "$skill_dir")
-    as_primary install -d -m 755 "$skills_root/$skill_name"
-    install -m 644 -o "$primary_user" -g "$(id -gn "$primary_user")" "$skill_dir/SKILL.md" "$skills_root/$skill_name/SKILL.md"
+    skill_dest="$skills_root/$(basename "$skill_dir")"
+    as_primary install -d -m 755 "$skill_dest"
+    as_primary sh -c '
+        temp=$(mktemp "$1/.SKILL.XXXXXXXX") || exit
+        trap '\''rm -f -- "$temp"'\'' EXIT
+        cat > "$temp" && chmod 644 "$temp" && mv -fT -- "$temp" "$1/SKILL.md"
+    ' sh "$skill_dest" < "$skill_dir/SKILL.md"
 done
 
 if [ "$install_warp" -eq 1 ]; then
