@@ -50,11 +50,11 @@ def decision_detail(item):
 
 
 class Core:
-    def __init__(self, config, policy, notifier=notify_module, launch=None, clock=time.time,
+    def __init__(self, config, policy, notifier=None, launch=None, clock=time.time,
                  run=subprocess.run, busy=actions.is_busy, operator_uid=None):
         self.config = config
         self.policy = policy
-        self.notifier = notifier
+        self.notifier = notify_module.Notifier(config) if notifier is None else notifier
         self.launch = launch or self.spawn
         self.clock = clock
         self.run = run
@@ -180,15 +180,16 @@ class Core:
             store.activity(self.line(item, TEXT["auto"]), now)
             self.launch(item["id"])
             return {"ok": True, **self.view(item)}
-        store.activity(self.line(item, self.phrase("waiting")), now)
+        waiting = self.phrase("waiting") + " " + TEXT["waiting_id"].format(id=item["id"])
+        store.activity(self.line(item, waiting), now)
         title = self.sender + ": " + describe(action, args, self.config, self.policy)
         outcome = self.notifier.ask(self.sender, title, decision_detail(item),
                                     "hearth:" + self.device + ":" + item["id"])
-        if outcome is None:
-            store.activity(self.phrase("notify_skipped", start=True), now)
+        if outcome is not None and not notify_module.sent_ok(outcome):
+            store.activity(TEXT["notice_failed"].format(id=item["id"]), now)
         with store.locked():
             item = store.load(item["id"])
-            item["notified"] = outcome is not None and outcome.get("exit") == 0
+            item["notified"] = notify_module.sent_ok(outcome)
             store.save(item)
         return {"ok": True, **self.view(item)}
 

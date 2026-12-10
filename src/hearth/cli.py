@@ -62,7 +62,10 @@ def build_parser():
     request.add_argument("--wait", type=int, default=0)
     for name in ("status", "approve", "deny", "grant"):
         item = sub.add_parser(name)
-        item.add_argument("id")
+        if name == "status":
+            item.add_argument("id", nargs="?", help="request ID (omit it to list pending requests)")
+        else:
+            item.add_argument("id")
     sub.add_parser("pending")
     sub.add_parser("ping")
     sub.add_parser("resume")
@@ -87,6 +90,8 @@ def main(argv=None):
         if reply.get("ok") and options.wait:
             reply = wait_for(reply["id"], options.wait)
         return show(reply)
+    if command == "status" and options.id is None:
+        return show(send({"op": "pending"}))
     if command in ("status", "approve", "deny", "grant"):
         return show(send({"op": command, "id": options.id}))
     if command == "pause":

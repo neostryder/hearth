@@ -3,6 +3,7 @@ import json
 import os
 import socket
 import socketserver
+import stat
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -15,9 +16,24 @@ MESSAGE_LIMIT = 65536
 def load_config():
     try:
         with open(paths.CONFIG_FILE, "r", encoding="utf-8") as handle:
-            return json.load(handle)
+            config = json.load(handle)
+            if isinstance(config, dict) and "notify_command" in config and not trusted_command_config(handle):
+                config["notify_command"] = None
+            return config
     except FileNotFoundError:
         return {}
+
+
+def trusted_command_config(handle):
+    try:
+        file = os.fstat(handle.fileno())
+        entry = os.lstat(paths.CONFIG_FILE)
+        parent = os.lstat(os.path.dirname(paths.CONFIG_FILE))
+    except OSError:
+        return False
+    return (stat.S_ISREG(entry.st_mode) and os.path.samestat(file, entry)
+            and stat.S_ISDIR(parent.st_mode) and file.st_uid == 0 and parent.st_uid == 0
+            and not (file.st_mode | parent.st_mode) & 0o022)
 
 
 def build_core():
@@ -78,8 +94,9 @@ def main():
     if options.request_id:
         build_core().run_request(options.request_id)
     elif options.poll:
-        store.ensure_dirs()
-        print(json.dumps(poller.poll(build_core())))
+        outcome = poller.poll(build_core())
+        if outcome is not None:
+            print(json.dumps(outcome))
     elif options.stdio:
         serve_stdio()
     elif options.serve:

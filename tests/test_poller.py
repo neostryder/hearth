@@ -25,6 +25,9 @@ class PollerTests(unittest.TestCase):
     def setUp(self):
         shutil.rmtree(TEMP, ignore_errors=True)
         os.makedirs(TEMP)
+        configured = patch.object(poller.notify, "configured", return_value=True)
+        configured.start()
+        self.addCleanup(configured.stop)
         self.launched = []
         self.engine = core.Core({"device": "box"}, policy.DEFAULT_POLICY, notifier=Notifier(),
                                 launch=self.launched.append, clock=lambda: 1767614400, operator_uid=1000)

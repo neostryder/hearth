@@ -3,7 +3,7 @@ import os
 import time
 from urllib.parse import urlsplit
 
-from . import paths, store, system
+from . import notify, paths, store, system
 from .strings import TEXT
 
 ALERT_AFTER_SECONDS = 1800
@@ -40,14 +40,7 @@ def age_text(seconds):
     return str(seconds // 86400) + " days"
 
 
-def sent_ok(result):
-    return bool(result) and result.get("exit") == 0
-
-
-def track(engine, outcome, now):
-    """Record one approval check, and send the heartbeat or an outage notice when due."""
-    state = load()
-    failed = bool(outcome.get("error"))
+def track_poll(engine, state, outcome, now):
     state["last_poll"] = {
         "time": now,
         "checked": outcome.get("checked", 0),
@@ -55,7 +48,7 @@ def track(engine, outcome, now):
         "error": outcome.get("error"),
     }
     device = engine.device
-    if failed:
+    if outcome.get("error"):
         since = state.get("error_since") or now
         state["error_since"] = since
         if now - since >= ALERT_AFTER_SECONDS and not state.get("alerted"):
@@ -66,7 +59,7 @@ def track(engine, outcome, now):
                 severity="warning",
                 fingerprint="hearth-unreachable-" + device,
             )
-            if sent_ok(result):
+            if notify.sent_ok(result):
                 state["alerted"] = True
     else:
         if state.get("alerted"):
@@ -79,17 +72,68 @@ def track(engine, outcome, now):
             )
         state.pop("error_since", None)
         state["alerted"] = False
+
+
+def track(engine, outcome, now):
+    state = load()
+    if outcome is not None:
+        track_poll(engine, state, outcome, now)
     if now - state.get("heartbeat", 0) >= HEARTBEAT_EVERY_SECONDS:
+        body = TEXT["heartbeat_body"].format(pending=len(store.pending()))
+        if outcome is not None:
+            body += " " + TEXT["heartbeat_poll"].format(poll_age="under a minute")
         result = engine.notifier.send(
             engine.sender,
-            TEXT["heartbeat_title"].format(device=device),
-            TEXT["heartbeat_body"].format(pending=len(store.pending()), poll_age="under a minute"),
+            TEXT["heartbeat_title"].format(device=engine.device),
+            body,
             severity="transactional",
-            fingerprint="hearth-heartbeat-" + device,
+            fingerprint="hearth-heartbeat-" + engine.device,
         )
-        if sent_ok(result):
+        if notify.sent_ok(result):
             state["heartbeat"] = now
     save(state)
+
+
+def relay_checks(state, now):
+    lines = []
+    try:
+        with open(paths.CRESSET_CONFIG, "r", encoding="utf-8") as handle:
+            settings = json.load(handle)
+    except (OSError, ValueError):
+        settings = None
+    if not isinstance(settings, dict):
+        lines.append(("fail", TEXT["doctor_relay_config"]))
+    else:
+        try:
+            parts = urlsplit(str(settings.get("url", "")))
+            url_ok = (parts.hostname and parts.username is None and not parts.query and not parts.fragment
+                      and (parts.scheme == "https"
+                           or (parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1"))))
+        except ValueError:
+            url_ok = False
+        token_ok = False
+        try:
+            token_ok = os.path.getsize(settings["secret_command"][1]) > 0
+        except (OSError, KeyError, IndexError, TypeError):
+            pass
+        if not url_ok:
+            lines.append(("fail", TEXT["doctor_relay_url"]))
+        elif not token_ok:
+            lines.append(("fail", TEXT["doctor_token_missing"]))
+        else:
+            lines.append(("ok", TEXT["doctor_relay_ok"]))
+    poll = state.get("last_poll")
+    if not poll:
+        lines.append(("warn", TEXT["doctor_poll_none"]))
+    else:
+        age = now - poll.get("time", 0)
+        if poll.get("error"):
+            lines.append(("fail", TEXT["doctor_poll_error"].format(age=age_text(age))))
+        elif age > STALE_POLL_SECONDS:
+            lines.append(("warn", TEXT["doctor_poll_stale"].format(age=age_text(age))))
+        else:
+            lines.append(("ok", TEXT["doctor_poll_ok"].format(age=age_text(age))))
+    return lines
 
 
 def checks(engine, now):
@@ -105,48 +149,22 @@ def checks(engine, now):
         lines.append(("ok", TEXT["doctor_group_ok"]))
     else:
         lines.append(("warn", TEXT["doctor_group_missing"]))
-    settings = None
-    try:
-        with open(paths.CRESSET_CONFIG, "r", encoding="utf-8") as handle:
-            settings = json.load(handle)
-    except (OSError, ValueError):
-        pass
-    if not isinstance(settings, dict):
-        lines.append(("warn", TEXT["doctor_cresset_missing"]))
-    else:
-        url = str(settings.get("url", ""))
-        parts = urlsplit(url)
-        token_ok = False
-        try:
-            token_ok = os.path.getsize(settings["secret_command"][1]) > 0
-        except (OSError, KeyError, IndexError, TypeError):
-            pass
-        if parts.scheme != "https" and parts.hostname not in ("localhost", "127.0.0.1"):
-            lines.append(("fail", TEXT["doctor_cresset_url"]))
-        elif not token_ok:
-            lines.append(("fail", TEXT["doctor_token_missing"]))
+    relay = notify.configured()
+    command = notify.command_from(engine.config)
+    if command is None and "notify_command" in engine.config:
+        lines.append(("warn", TEXT["doctor_hook_invalid"]))
+    if relay or command:
+        state = load()
+        if relay:
+            lines.extend(relay_checks(state, now))
+        beat = state.get("heartbeat")
+        if not beat:
+            lines.append(("warn", TEXT["doctor_heartbeat_none"]))
         else:
-            lines.append(("ok", TEXT["doctor_cresset_ok"].format(url=url)))
-    state = load()
-    poll = state.get("last_poll")
-    if not poll:
-        lines.append(("warn", TEXT["doctor_poll_none"]))
-    else:
-        age = now - poll.get("time", 0)
-        if poll.get("error"):
-            lines.append(("fail", TEXT["doctor_poll_error"].format(age=age_text(age))))
-        elif age > STALE_POLL_SECONDS:
-            lines.append(("warn", TEXT["doctor_poll_stale"].format(age=age_text(age))))
-        else:
-            lines.append(("ok", TEXT["doctor_poll_ok"].format(age=age_text(age))))
-    beat = state.get("heartbeat")
-    if not beat:
-        lines.append(("warn", TEXT["doctor_heartbeat_none"]))
-    else:
-        age = now - beat
-        level = "ok" if age < HEARTBEAT_EVERY_SECONDS * 2 else "warn"
-        key = "doctor_heartbeat_ok" if level == "ok" else "doctor_heartbeat_stale"
-        lines.append((level, TEXT[key].format(age=age_text(age))))
+            age = now - beat
+            level = "ok" if age < HEARTBEAT_EVERY_SECONDS * 2 else "warn"
+            key = "doctor_heartbeat_ok" if level == "ok" else "doctor_heartbeat_stale"
+            lines.append((level, TEXT[key].format(age=age_text(age))))
     waiting = len(store.pending())
     lines.append(("ok" if waiting == 0 else "warn", TEXT["doctor_pending"].format(count=waiting)))
     return lines
