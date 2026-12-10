@@ -1,19 +1,23 @@
 import copy
 import hashlib
 import importlib
+import json
 import multiprocessing
 import os
 import shutil
+import stat
+import subprocess
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import sandbox  # noqa: E402
 
 TEMP = sandbox.TEMP
 
-from hearth import actions, core, paths, policy, store, system  # noqa: E402
+import hearthd  # noqa: E402
+from hearth import actions, core, notify, paths, policy, store, system  # noqa: E402
 from hearth.strings import admin_name  # noqa: E402
 
 NOON = time.mktime((2026, 1, 5, 12, 0, 0, 0, 0, -1))
@@ -260,13 +264,39 @@ class CoreTests(unittest.TestCase):
 
     def test_message_to_the_administrator_goes_through_the_cresset_kit(self):
         reply = self.ask("request", action="notify.admin", args={"message": "Steam will not open"})
-        item = self.engine.run_request(reply["id"])
+        with patch.object(notify.os.path, "isfile", return_value=True):
+            item = self.engine.run_request(reply["id"])
         self.assertEqual(item["state"], "done")
         argv = self.runner.calls[0]
-        self.assertEqual(argv[0], "env")
-        self.assertTrue(argv[1].startswith("CRESSET_CONFIG="))
-        self.assertIn("cresset_notify.py", argv[3])
+        self.assertEqual(argv[2], notify.kit_path())
+        self.assertEqual(argv[argv.index("--class") + 1], "help-wanted")
         self.assertEqual(argv[argv.index("--description") + 1], "Steam will not open")
+
+    def test_message_without_a_notice_channel_is_in_the_action_log(self):
+        reply = self.ask("request", action="notify.admin", args={"message": "Steam will not open"})
+        item = self.engine.run_request(reply["id"])
+        self.assertEqual(item["state"], "done")
+        self.assertEqual(item["result"]["output"], "The message is in the action log.")
+        self.assertEqual(json.loads(store.tail(paths.ACTION_LOG, 1)[0])["args"]["message"], "Steam will not open")
+        self.assertEqual(self.runner.calls, [])
+
+    def test_pending_request_uses_the_notice_command_without_changing_approval(self):
+        command = [os.path.abspath("notice-hook"), "--body"]
+        runner = Mock(return_value=SimpleNamespace(returncode=0))
+        self.engine.notifier = notify.Notifier({"notify_command": command}, run=runner)
+        request = self.ask("request", action="run", args={"command": "id"}, reason="; $(id)\nsecond line")
+        self.assertEqual(request["state"], "pending")
+        self.assertTrue(store.load(request["id"])["notified"])
+        argv = runner.call_args.args[0]
+        self.assertEqual(argv[:-1], command)
+        self.assertIn("Request ID: " + request["id"], argv[-1])
+        self.assertIn("Requester says (untrusted): ; $(id) second line", argv[-1])
+        self.assertEqual(runner.call_args.kwargs,
+                         {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
+                          "shell": False, "cwd": "/", "timeout": 5, "creationflags": system.NO_WINDOW})
+        self.assertFalse(self.ask("approve", id=request["id"])["ok"])
+        self.assertEqual(self.ask("approve", uid=ROOT_UID, id=request["id"])["state"], "approved")
+        self.assertEqual(self.launched, [request["id"]])
 
     def test_game_status_check_reads_the_status_file(self):
         reply = self.ask("request", action="diag.games")
@@ -377,10 +407,9 @@ class CoreTests(unittest.TestCase):
         self.engine.config["admin_name"] = "Casey"
         self.engine.notifier.ask = lambda *args: None
         root_reply = self.ask("request", uid=ROOT_UID, action="install.flatpak", args={"app": "com.example.Thing"})
-        self.assertIn("Casey asked to install com.example.Thing. Waiting for Casey to approve it.",
-                      store.tail(paths.ACTIVITY_LOG, 2)[0])
-        self.assertIn("Casey was not told because the notice channel is not set up.",
-                      store.tail(paths.ACTIVITY_LOG, 1)[0])
+        self.assertEqual(store.tail(paths.ACTIVITY_LOG, 1)[0].split("  ", 1)[1],
+                         "Casey asked to install com.example.Thing. Waiting for Casey to approve it. "
+                         "The request ID is " + root_reply["id"] + ".")
         self.assertEqual(root_reply["what"], "install com.example.Thing")
         self.ask("grant", uid=ROOT_UID, id=waiting["id"])
         self.assertIn("Casey approved it.", store.tail(paths.ACTIVITY_LOG, 1)[0])
@@ -390,6 +419,67 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.ask("status", id=reply["id"])["what"], "install com.example.Thing")
         self.assertEqual(len(self.ask("pending")["items"]), 1)
         self.assertFalse(self.ask("status", id="../../etc/passwd")["ok"])
+
+
+class NoticeSettingsTests(unittest.TestCase):
+    def setUp(self):
+        shutil.rmtree(TEMP, ignore_errors=True)
+        os.makedirs(TEMP)
+
+    def test_only_an_absolute_executable_and_string_arguments_are_accepted(self):
+        program = os.path.abspath("notice-hook")
+        self.assertEqual(notify.command_from({"notify_command": [program, ""]}), [program, ""])
+        for value in (None, program, [], ["relative"], [""], [program, 3], [program, "bad\0arg"],
+                      [program, "\ud800"]):
+            with self.subTest(value=repr(value)):
+                self.assertIsNone(notify.command_from({"notify_command": value}))
+
+    def test_only_a_root_owned_protected_config_can_supply_the_command(self):
+        os.makedirs(paths.ETC, exist_ok=True)
+        with open(paths.CONFIG_FILE, "w", encoding="utf-8") as handle:
+            command = [os.path.abspath("notice-hook")]
+            json.dump({"notify_command": command, "device": "box"}, handle)
+        self.addCleanup(os.remove, paths.CONFIG_FILE)
+        for uid, mode, dir_uid, dir_mode, entry_mode, entry_ino, trusted in (
+            (0, 0o644, 0, 0o755, stat.S_IFREG, 42, True),
+            (1000, 0o644, 0, 0o755, stat.S_IFREG, 42, False),
+            (0, 0o664, 0, 0o755, stat.S_IFREG, 42, False),
+            (0, 0o644, 1000, 0o755, stat.S_IFREG, 42, False),
+            (0, 0o644, 0, 0o757, stat.S_IFREG, 42, False),
+            (0, 0o644, 0, 0o755, stat.S_IFLNK, 42, False),
+            (0, 0o644, 0, 0o755, stat.S_IFREG, 43, False),
+        ):
+            file = SimpleNamespace(st_uid=uid, st_mode=stat.S_IFREG | mode, st_ino=42, st_dev=1)
+            entry = SimpleNamespace(st_mode=entry_mode | mode, st_ino=entry_ino, st_dev=1)
+            parent = SimpleNamespace(st_uid=dir_uid, st_mode=stat.S_IFDIR | dir_mode)
+            with self.subTest(file=file, entry=entry, parent=parent), \
+                    patch.object(hearthd.os, "fstat", return_value=file), \
+                    patch.object(hearthd.os, "lstat", side_effect=[entry, parent]):
+                config = hearthd.load_config()
+            self.assertEqual(config["device"], "box")
+            self.assertEqual(notify.command_from(config), command if trusted else None)
+
+    def test_the_relay_has_priority_and_the_command_runs_only_on_failure(self):
+        command = [os.path.abspath("notice-hook")]
+        runner = Mock(return_value=SimpleNamespace(returncode=0))
+        notifier = notify.Notifier({"notify_command": command}, run=runner)
+        with patch.object(notify, "call", side_effect=[{"exit": 0}, {"exit": 1}]) as relay:
+            notifier.ask("hearth-box", "Waiting", "Details", "hearth:box:abc")
+            runner.assert_not_called()
+            self.assertEqual(notifier.ask("hearth-box", "Waiting", "Details", "hearth:box:abc"), {"exit": 0})
+        self.assertIn("approve=Approve", relay.call_args.args[0])
+        self.assertIn("hearth:box:abc", relay.call_args.args[0])
+        self.assertEqual(runner.call_args.args[0], command + ["Waiting\nRequest ID: abc\nDetails"])
+
+    def test_notice_command_timeout_leaves_the_request_pending(self):
+        command = [os.path.abspath("notice-hook")]
+        runner = Mock(side_effect=subprocess.TimeoutExpired(command, 5))
+        engine = core.Core({"notify_command": command}, policy.DEFAULT_POLICY,
+                           notifier=notify.Notifier({"notify_command": command}, run=runner))
+        request = engine.handle({"op": "request", "action": "run", "args": {"command": "id"}}, ROOT_UID)
+        self.assertEqual(request["state"], "pending")
+        self.assertFalse(store.load(request["id"])["notified"])
+        self.assertIn(request["id"], store.tail(paths.ACTIVITY_LOG, 1)[0])
 
 
 class RestartWindowTests(unittest.TestCase):

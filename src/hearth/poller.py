@@ -11,7 +11,7 @@ LIST_LIMIT = 200
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(req.full_url, code, "Cresset redirect refused", headers, fp)
+        raise urllib.error.HTTPError(req.full_url, code, "The notification relay redirect was refused.", headers, fp)
 
 
 def read_settings():
@@ -58,8 +58,13 @@ def reference(device, request_id):
 
 
 def poll(engine, fetch=fetch_decisions, drain=True):
-    outcome = settle(engine, fetch, drain)
-    health.track(engine, outcome, engine.clock())
+    outcome = settle(engine, fetch, drain) if notify.configured() else None
+    if outcome is not None:
+        health.track(engine, outcome, engine.clock())
+    elif notify.command_from(engine.config):
+        now = engine.clock()
+        engine.expire(now)
+        health.track(engine, None, now)
     return outcome
 
 
@@ -72,7 +77,7 @@ def settle(engine, fetch, drain):
         return {"checked": 0, "settled": 0}
     decisions = fetch()
     if decisions is None:
-        return {"checked": len(waiting), "settled": 0, "error": "no answer from Cresset"}
+        return {"checked": len(waiting), "settled": 0, "error": "The notification relay did not answer."}
     by_ref = {item.get("external_ref"): item for item in decisions}
     settled = 0
     for item in waiting:

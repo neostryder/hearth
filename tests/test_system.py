@@ -73,14 +73,9 @@ class SystemTests(unittest.TestCase):
                 self.assertEqual(paths.PAUSE_FILE, os.path.join(paths.VAR, "pause"))
                 self.assertEqual(paths.HEALTH_FILE, os.path.join(paths.VAR, "health.json"))
 
-    def test_steps_for_every_action_on_both_platforms(self):
+    def test_command_steps_on_both_platforms(self):
         brew = "/opt/homebrew/bin/brew"
         as_test = ["as", "test"]
-        notice = [["env", "CRESSET_CONFIG=" + paths.CRESSET_CONFIG, "python3",
-                   os.path.join(paths.LIB, "cresset_notify.py"), "send",
-                   "--sender", "hearth", "--title", "Help wanted on this computer",
-                   "--description", "hello", "--severity", "warning",
-                   "--component", "hearth", "--class", "help-wanted"]]
         update_hermes = [as_test + ["hermes", "update", "--no-backup", "--yes"],
                          as_test + [os.path.join(paths.LIB, "place-desktop.sh")]]
         restart = [["shutdown", "-r", "+1", "Hearth restart in one minute"]]
@@ -101,7 +96,6 @@ class SystemTests(unittest.TestCase):
             ("diag.os", {}, [["cat", "/etc/os-release"], ["uname", "-r"]], [["sw_vers"], ["uname", "-r"]]),
             ("diag.games", {}, [["sh", "-c", system.GAMES_REPORT]],
              [["printf", "%s\\n", "No game helper is installed on this Mac."]]),
-            ("notify.admin", {"message": "hello"}, notice, notice),
             ("update.os", {}, [["rpm-ostree", "upgrade"]], [["softwareupdate", "--install", "--recommended"]]),
             ("update.flatpak", {}, [["flatpak", "update", "-y", "--noninteractive"]], None),
             ("update.brew", {}, None, [as_test + [brew, "update"], as_test + [brew, "upgrade"]]),
@@ -113,7 +107,7 @@ class SystemTests(unittest.TestCase):
             ("system.restart", {}, restart, restart),
             ("run", {"command": "id"}, run, run),
         ]
-        self.assertEqual({action for action, *_ in cases}, policy.KNOWN_ACTIONS)
+        self.assertEqual({action for action, *_ in cases}, policy.KNOWN_ACTIONS - {"notify.admin"})
         for action, args, linux, mac in cases:
             for is_mac, manager, expected in ((False, "rpm-ostree", linux), (True, brew, mac)):
                 with self.subTest(mac=is_mac, action=action), patch.object(system, "IS_MAC", is_mac), \
