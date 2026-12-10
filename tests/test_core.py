@@ -5,6 +5,7 @@ import json
 import multiprocessing
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import time
@@ -136,6 +137,20 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(store.load(reply["id"])["state"], "pending")
         self.assertEqual(self.launched, [])
 
+    def test_old_run_request_cannot_use_a_saved_self_approval_flag(self):
+        self.engine.policy.update(never_self_approve=[], auto_actions=["run"])
+        reply = self.ask("request", action="run", args={"command": "id"})
+        item = store.load(reply["id"])
+        item["self_approvable"] = True
+        store.save(item)
+        self.assertFalse(self.ask("approve", id=item["id"])["ok"])
+        self.assertFalse(self.ask("deny", id=item["id"])["ok"])
+        self.assertFalse(self.ask("status", id=item["id"])["self_approvable"])
+        for actor in ("policy", "self:example"):
+            store.save(dict(item, state="approved", approver=actor))
+            self.assertEqual(self.engine.run_request(item["id"])["state"], "failed")
+        self.assertEqual(self.runner.calls, [])
+
     def test_grant_needs_root_and_lets_the_administrator_approve_anything(self):
         reply = self.ask("request", action="run", args={"command": "id"})
         self.assertFalse(self.ask("grant", id=reply["id"])["ok"])
@@ -206,8 +221,28 @@ class CoreTests(unittest.TestCase):
 
     def test_deny_ends_the_request(self):
         reply = self.ask("request", action="install.flatpak", args={"app": "com.example.Thing"})
-        self.assertEqual(self.ask("deny", id=reply["id"])["state"], "denied")
+        with patch.object(system, "user_name", return_value="operator"):
+            denial = self.ask("deny", id=reply["id"])
+        self.assertEqual(denial["state"], "denied")
+        self.assertEqual(self.ask("status", id=reply["id"])["denied_by"], "self:operator")
+        self.assertIn("The primary user (operator) denied it.", store.tail(paths.ACTIVITY_LOG, 1)[0])
         self.assertFalse(self.ask("approve", id=reply["id"])["ok"])
+
+    def test_only_root_can_deny_root_requests_and_requests_that_need_root(self):
+        for action, args, uid, strict in (
+            ("run", {"command": "id"}, USER_UID, False),
+            ("install.package", {"name": "example"}, ROOT_UID, False),
+            ("install.package", {"name": "example"}, USER_UID, True),
+        ):
+            with self.subTest(action=action, uid=uid, strict=strict):
+                self.engine.policy["self_approve"] = True
+                reply = self.ask("request", uid=uid, action=action, args=args)
+                self.engine.policy["self_approve"] = not strict
+                self.assertFalse(self.ask("deny", id=reply["id"])["ok"])
+                self.assertEqual(store.load(reply["id"])["state"], "pending")
+                denial = self.ask("deny", uid=ROOT_UID, id=reply["id"])
+                self.assertEqual(denial["denied_by"], "admin")
+                self.assertIn("The administrator denied it.", store.tail(paths.ACTIVITY_LOG, 1)[0])
 
     def test_pause_blocks_requests_and_approvals_then_resume_restores(self):
         pending = self.ask("request", action="install.flatpak", args={"app": "com.example.Thing"})
@@ -419,6 +454,40 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.ask("status", id=reply["id"])["what"], "install com.example.Thing")
         self.assertEqual(len(self.ask("pending")["items"]), 1)
         self.assertFalse(self.ask("status", id="../../etc/passwd")["ok"])
+
+    def test_only_root_status_includes_the_complete_stored_arguments(self):
+        args = {"command": "printf " + "x" * 1200 + "\n"}
+        reply = self.ask("request", action="run", args=args, reason="Check uptime")
+        self.assertNotIn("args", self.ask("status", id=reply["id"]))
+        self.assertNotIn("args", self.ask("pending", uid=ROOT_UID)["items"][0])
+        status = self.ask("status", uid=ROOT_UID, id=reply["id"])
+        self.assertEqual(status["args"], args)
+        self.assertEqual(status["requester_reason"], "Check uptime")
+
+
+class SocketReadTests(unittest.TestCase):
+    def test_read_completes_at_the_first_newline(self):
+        connection = Mock()
+        connection.recv.side_effect = [b'{"op":', b' "ping"}\nignored']
+        self.assertEqual(hearthd.read_request(connection), b'{"op": "ping"}')
+
+    def test_incomplete_requests_stop_at_the_total_deadline(self):
+        connection = Mock()
+        connection.recv.return_value = b" "
+        with patch.object(hearthd.time, "monotonic", side_effect=[0, 1, 4, 5]):
+            self.assertIsNone(hearthd.read_request(connection))
+        self.assertEqual(connection.recv.call_count, 2)
+        self.assertEqual([call.args[0] for call in connection.settimeout.call_args_list], [4, 1, 5])
+
+    def test_idle_closed_and_oversized_requests_are_discarded(self):
+        connection = Mock()
+        connection.recv.side_effect = socket.timeout
+        self.assertIsNone(hearthd.read_request(connection))
+        connection.recv.side_effect = None
+        connection.recv.return_value = b''
+        self.assertIsNone(hearthd.read_request(connection))
+        connection.recv.side_effect = lambda size: b" " * size
+        self.assertIsNone(hearthd.read_request(connection))
 
 
 class NoticeSettingsTests(unittest.TestCase):

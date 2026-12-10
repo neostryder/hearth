@@ -142,7 +142,7 @@ def in_window(window, now_minutes):
 def evaluate(policy, action, args, now_minutes):
     if action not in KNOWN_ACTIONS:
         return Decision("deny", False, "unknown action")
-    if action in policy["never_self_approve"]:
+    if action == "run" or action in policy["never_self_approve"]:
         return Decision("ask", False)
     if action in policy["auto_actions"]:
         return Decision("auto")

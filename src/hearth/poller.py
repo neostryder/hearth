@@ -89,7 +89,7 @@ def settle(engine, fetch, drain):
         if state == "answered" and decision.get("option_id") == "approve":
             result = engine.op_approve({"id": item["id"]}, 0, now)
         elif state == "dismissed" or (state == "answered" and decision.get("option_id") == "deny"):
-            result = engine.op_deny({"id": item["id"]}, 0, now)
+            result = engine.op_deny({"id": item["id"]}, 0, now, via_relay=True)
         else:
             continue
         if result.get("ok"):

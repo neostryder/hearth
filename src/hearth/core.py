@@ -120,20 +120,25 @@ class Core:
             what=describe(item["action"], item["args"], self.config, self.policy))
         return asked + " " + tail
 
-    def view(self, item):
+    def view(self, item, include_args=False):
         result = item.get("result")
         if result is not None and "lines" not in result:
             result = dict(result, output=actions.redact_output(result["output"]))
-        return {
+        reply = {
             "id": item["id"],
             "action": item["action"],
             "what": describe(item["action"], item["args"], self.config, self.policy),
             "state": item["state"],
             "who": item["who"],
-            "self_approvable": item["self_approvable"],
-            "reason": item["reason"],
+            "self_approvable": item["action"] != "run" and item["self_approvable"],
+            "requester_reason": item["reason"],
             "result": result,
         }
+        if include_args:
+            reply["args"] = item["args"]
+        if item["state"] == "denied":
+            reply["denied_by"] = item.get("approver")
+        return reply
 
     def paused_reply(self, now):
         until = store.read_pause(now)
@@ -197,7 +202,7 @@ class Core:
         item = store.load(message.get("id"))
         if item is None:
             return {"ok": False, "error": TEXT["no_request"]}
-        return {"ok": True, **self.view(item)}
+        return {"ok": True, **self.view(item, include_args=peer_uid == 0)}
 
     def op_pending(self, message, peer_uid, now):
         return {"ok": True, "items": [self.view(item) for item in store.pending()]}
@@ -212,6 +217,10 @@ class Core:
             return None, {"ok": False, "error": TEXT["not_pending"]}
         return item, None
 
+    def can_self_decide(self, item, now):
+        decision = policy_module.evaluate(self.policy, item["action"], item["args"], local_minutes(now))
+        return item["self_approvable"] and decision.kind == "ask" and decision.self_approvable
+
     def op_approve(self, message, peer_uid, now):
         by_admin = peer_uid == 0
         approver = "admin" if by_admin else "self:" + system.user_name(peer_uid)
@@ -222,7 +231,7 @@ class Core:
             paused = self.paused_reply(now)
             if paused:
                 return paused
-            if not by_admin and not item["self_approvable"]:
+            if not by_admin and not self.can_self_decide(item, now):
                 return {"ok": False, "error": self.phrase("only_admin")}
             item["state"] = "approved"
             item["approver"] = approver
@@ -237,16 +246,27 @@ class Core:
             return {"ok": False, "error": TEXT["need_root"]}
         return self.op_approve(message, peer_uid, now)
 
-    def op_deny(self, message, peer_uid, now):
-        approver = "admin" if peer_uid == 0 else "self:" + system.user_name(peer_uid)
+    def op_deny(self, message, peer_uid, now, *, via_relay=False):
         with store.locked():
             item, failure = self.pending_item(message, now)
             if failure:
                 return failure
+            if peer_uid != 0:
+                if item["who"] == "admin" or not self.can_self_decide(item, now):
+                    return {"ok": False, "error": self.phrase("only_admin_deny")}
+                user = system.user_name(peer_uid)
+                actor = "self:" + user
+                tail = TEXT["denied_self"].format(user=user)
+            elif via_relay:
+                actor = "relay"
+                tail = TEXT["denied_relay"]
+            else:
+                actor = "admin"
+                tail = self.phrase("denied_admin", start=True)
             item["state"] = "denied"
-            item["approver"] = approver
+            item["approver"] = actor
             store.save(item)
-            store.activity(self.line(item, TEXT["denied"]), now)
+            store.activity(self.line(item, tail), now)
         return {"ok": True, **self.view(item)}
 
     def op_pause(self, message, peer_uid, now):
@@ -299,7 +319,8 @@ class Core:
         if problem:
             return problem
         decision = policy_module.evaluate(self.policy, item["action"], item["args"], local_minutes(now))
-        if (decision.kind == "deny"
+        if ((item["action"] == "run" and item["approver"] != "admin")
+                or decision.kind == "deny"
                 or (item["approver"] == "policy" and decision.kind != "auto")
                 or (item["approver"].startswith("self:") and not decision.self_approvable)):
             return "the current policy requires a different approval"

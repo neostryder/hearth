@@ -46,8 +46,9 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(policy.evaluate(BASE, "system.restart", {}, NOON).kind, "ask")
 
     def test_custom_command_needs_the_administrator_alone(self):
-        decision = policy.evaluate(BASE, "run", {"command": "id"}, NOON)
-        self.assertEqual((decision.kind, decision.self_approvable), ("ask", False))
+        for settings in (BASE, dict(BASE, never_self_approve=[], auto_actions=["run"])):
+            decision = policy.evaluate(settings, "run", {"command": "id"}, NOON)
+            self.assertEqual((decision.kind, decision.self_approvable), ("ask", False))
 
     def test_owner_only_actions_override_each_automatic_branch(self):
         settings = dict(BASE, auto_actions=BASE["auto_actions"] + ["run"],
