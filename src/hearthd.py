@@ -5,12 +5,14 @@ import socket
 import socketserver
 import stat
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hearth import core, paths, policy, poller, store, system  # noqa: E402
 
 MESSAGE_LIMIT = 65536
+READ_TIMEOUT = 5
 
 
 def load_config():
@@ -48,11 +50,35 @@ def answer(engine, raw, uid):
     return engine.handle(message, uid)
 
 
+def read_request(connection):
+    deadline = time.monotonic() + READ_TIMEOUT
+    raw = bytearray()
+    try:
+        while len(raw) < MESSAGE_LIMIT:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            connection.settimeout(remaining)
+            chunk = connection.recv(min(4096, MESSAGE_LIMIT - len(raw)))
+            if not chunk:
+                break
+            line, newline, _ = chunk.partition(b"\n")
+            raw.extend(line)
+            if newline:
+                return raw
+    except (socket.timeout, ConnectionError):
+        pass
+    finally:
+        connection.settimeout(READ_TIMEOUT)
+    return None
+
+
 def serve_stdio():
-    connection = socket.socket(fileno=os.dup(0))
-    raw = connection.makefile("rb").readline(MESSAGE_LIMIT)
-    reply = answer(build_core(), raw, system.peer_uid(connection))
-    connection.sendall((json.dumps(reply) + "\n").encode("utf-8"))
+    with socket.socket(fileno=os.dup(0)) as connection:
+        raw = read_request(connection)
+        if raw is not None:
+            reply = answer(build_core(), raw, system.peer_uid(connection))
+            connection.sendall((json.dumps(reply) + "\n").encode("utf-8"))
 
 
 def serve_dev(fake_root_uid):
@@ -61,7 +87,9 @@ def serve_dev(fake_root_uid):
 
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
-            raw = self.rfile.readline(MESSAGE_LIMIT)
+            raw = read_request(self.request)
+            if raw is None:
+                return
             uid = system.peer_uid(self.request)
             if fake_root_uid is not None and uid == fake_root_uid:
                 try:
