@@ -25,8 +25,6 @@ usage: install-macos.sh [options]
   --user NAME              the person who uses this computer (required)
   --device NAME            short name for this computer (default: hostname)
   --payload DIR            folder holding src, vendor, hermes-skill and installer
-  --cresset-url URL        Cresset address for approval requests
-  --cresset-token-file F   file holding this device's Cresset send token
   --ssh-admin-key FILE     public key that may sign in as hearth-admin
   --enable-nightly         turn on nightly maintenance
   --owner-approval-only    only the owner can approve requests outside the auto list
@@ -89,8 +87,9 @@ esac
     || fail "--device requires 1 to 41 letters, digits, dots, underscores, or hyphens, starting with a letter or digit"
 if [ -n "$cresset_url$cresset_token_file" ]; then
     [ -n "$cresset_url" ] && [ -n "$cresset_token_file" ] \
-        || fail "--cresset-url and --cresset-token-file go together"
-    [ -r "$cresset_token_file" ] || fail "cannot read the Cresset token file"
+        || fail "the notification relay address and token file go together"
+    [ -r "$cresset_token_file" ] || fail "the installer cannot read the notification relay token file"
+    [ -f "$payload/vendor/cresset_notify.py" ] || fail "the payload is missing the notification relay adapter"
 fi
 if [ -n "$admin_key" ]; then
     [ -f "$admin_key" ] && [ -r "$admin_key" ] || fail "cannot read the admin public key"
@@ -119,7 +118,7 @@ if [ -n "$warp_org$warp_client_id$warp_secret_file" ] && { [ -z "$warp_org" ] ||
 fi
 python3=/usr/bin/python3
 "$python3" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || fail "install the Command Line Tools for Python 3.9 or newer"
-for needed in src/hearth src/hearthd.py src/authkeys.py vendor/cresset_notify.py installer/launchd installer/place-desktop.sh hermes-skill; do
+for needed in src/hearth src/hearthd.py src/authkeys.py installer/launchd installer/place-desktop.sh hermes-skill; do
     [ -e "$payload/$needed" ] || fail "payload is missing $needed"
 done
 
@@ -425,9 +424,12 @@ find "$stage/hearth" -type f -exec chmod 644 {} '+'
 install -m 755 "$payload/src/hearthd.py" "$stage/hearthd.py"
 install -m 755 "$payload/src/authkeys.py" "$stage/authkeys.py"
 install -m 755 "$payload/installer/place-desktop.sh" "$stage/place-desktop.sh"
-install -m 644 "$payload/vendor/cresset_notify.py" "$stage/cresset_notify.py"
+if [ -f "$payload/vendor/cresset_notify.py" ]; then
+    install -m 644 "$payload/vendor/cresset_notify.py" "$stage/cresset_notify.py"
+    (cd "$stage" && PYTHONPATH="$PWD" "$python3" -s -B -c 'import cresset_notify')
+fi
 chmod -R go-w "$stage"
-(cd "$stage" && PYTHONPATH="$PWD" "$python3" -s -B -c 'import hearthd, authkeys, cresset_notify; from hearth import cli')
+(cd "$stage" && PYTHONPATH="$PWD" "$python3" -s -B -c 'import hearthd, authkeys; from hearth import cli')
 
 if [ -e "$lib" ]; then
     mv "$lib" "$backup"
@@ -507,8 +509,6 @@ with open(path, "w", encoding="utf-8") as handle:
 os.chmod(path, 0o600)
 PY
     )
-elif [ ! -f "$etc/cresset.json" ]; then
-    say "no Cresset settings given, so approval requests will wait locally until they are set"
 fi
 
 if [ -n "$admin_key" ]; then
@@ -557,9 +557,7 @@ directory_command dseditgroup -o edit -a "$primary_user" -t user hearth
 chown root:hearth "$var/sock"
 chmod 750 "$var/sock"
 deploy_job "$payload/installer/launchd/com.hearth.helper.plist" 1
-poll=0
-[ ! -f "$etc/cresset.json" ] || poll=1
-deploy_job "$payload/installer/launchd/com.hearth.poll.plist" "$poll"
+deploy_job "$payload/installer/launchd/com.hearth.poll.plist" 1
 if [ "$enable_nightly" -eq 0 ] && [ -f "$units/com.hearth.maintenance.plist" ]; then
     nightly_state=$(launchctl print-disabled system)
     if grep -Eq '"com\.hearth\.maintenance"[[:space:]]*=>[[:space:]]*(enabled|false)[[:space:],]*$' <<< "$nightly_state"; then

@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Enroll one computer: mint its Cresset source, copy Hearth over SSH, install it, and check it.
-
-Run this on the owner's computer. The token goes from Cresset to the device over SSH and is never printed.
-"""
+"""The script copies Hearth over SSH, installs it, and checks it."""
 import argparse
 import hashlib
 import json
@@ -36,7 +33,7 @@ def admin_token(command):
         return token
     token = os.environ.get("CRESSET_ADMIN_TOKEN", "").strip()
     if not token:
-        fail("set CRESSET_ADMIN_TOKEN or pass --admin-token-command")
+        fail("the notification relay needs an administrator token")
     return token
 
 
@@ -50,7 +47,7 @@ def secret_from(command, label):
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(req.full_url, code, "Cresset redirect refused", headers, fp)
+        raise urllib.error.HTTPError(req.full_url, code, "The notification relay redirect was refused.", headers, fp)
 
 
 def require_cresset_url(url):
@@ -60,7 +57,7 @@ def require_cresset_url(url):
         parts = None
     if (parts is None or parts.scheme != "https" or not parts.hostname
             or parts.username is not None or parts.query or parts.fragment):
-        fail("pass --cresset-url with an https address, or set HEARTH_CRESSET_URL")
+        fail("the notification relay needs an HTTPS address without credentials, a query, or a fragment")
 
 
 def mint_source(url, admin, name):
@@ -77,10 +74,10 @@ def mint_source(url, admin, name):
     except urllib.error.HTTPError as error:
         error.close()
         if error.code == 409:
-            fail("a Cresset source named " + name + " already exists; pick another --device or revoke it first")
-        fail("Cresset refused the new source (HTTP " + str(error.code) + ")")
-    except (OSError, ValueError, KeyError) as problem:
-        fail("could not reach Cresset: " + str(problem))
+            fail("a notification relay source named " + name + " already exists. Use another --device or revoke the source first.")
+        fail("the notification relay refused the new source (HTTP " + str(error.code) + ")")
+    except (OSError, ValueError, KeyError):
+        fail("the notification relay did not return a source token")
 
 
 def ssh(host, remote_command, data=None, *, stdin=None):
@@ -102,8 +99,8 @@ def main():
     parser.add_argument("host", help="SSH name or address of the device")
     parser.add_argument("--user", required=True, help="the person who uses the computer")
     parser.add_argument("--device", help="short device name (default: the SSH host name)")
-    parser.add_argument("--cresset-url", default=os.environ.get("HEARTH_CRESSET_URL", ""), help="Cresset base URL")
-    parser.add_argument("--admin-token-command", help="command that prints the Cresset admin token")
+    parser.add_argument("--cresset-url", default=os.environ.get("HEARTH_CRESSET_URL", ""), help=argparse.SUPPRESS)
+    parser.add_argument("--admin-token-command", help=argparse.SUPPRESS)
     parser.add_argument("--ssh-admin-key", help="public key file to allow for the optional hearth-admin account")
     parser.add_argument("--hermes", action="store_true", help="install Hermes for the user (the default)")
     parser.add_argument("--no-hermes", action="store_true", help="skip the Hermes install")
@@ -120,16 +117,17 @@ def main():
         fail("the device name may use letters, digits, dot, dash, and underscore")
     if not NAME_PATTERN.match(options.user):
         fail("the user name is not valid")
-    require_cresset_url(options.cresset_url)
+    if options.cresset_url:
+        require_cresset_url(options.cresset_url)
+    elif options.admin_token_command:
+        fail("the admin token command requires a notification relay address")
     source = "hearth-" + device
-    steps = [
-        "mint the Cresset source " + source + " (send scope, owner only)",
-        "copy Hearth to " + options.host,
-        "install it for " + options.user + " as device " + device,
-        "run hearth doctor, then remove the private staging directory",
-    ]
     if options.plan:
-        print("\n".join("- " + step for step in steps))
+        if options.cresset_url:
+            print("- The script creates the notification relay source " + source + " (send scope, owner only).")
+        print("- The script copies Hearth to " + options.host + ".")
+        print("- The script installs Hearth for " + options.user + " as device " + device + ".")
+        print("- The script runs hearth doctor, then removes the private staging directory.")
         return 0
 
     warp_given = [options.warp_org, options.warp_client_id, options.warp_secret_command]
@@ -149,8 +147,9 @@ def main():
         except OSError as error:
             fail("could not read the admin public key: " + str(error))
 
-    token = mint_source(options.cresset_url, admin_token(options.admin_token_command), source)
-    print("minted " + source)
+    if options.cresset_url:
+        token = mint_source(options.cresset_url, admin_token(options.admin_token_command), source)
+        print("The script created notification relay source " + source + ".")
     create = ssh(options.host, 'umask 077; os=$(uname -s) || exit; printf "%s\\n" "$os"; '
                  'case "$os" in Linux) tmp=/tmp;; Darwin) tmp=/private/tmp;; *) exit 1;; esac; '
                  'mktemp -d "$tmp/hearth-enroll.XXXXXXXXXX"')
@@ -164,17 +163,18 @@ def main():
     try:
         if create.returncode != 0:
             fail("could not create a private staging directory on " + options.host)
-        token_path = staging + "/cresset-token"
         payload_path = staging + "/payload"
-        write = ssh(options.host, "umask 077; cat > " + shlex.quote(token_path), token.encode("utf-8"))
-        if write.returncode != 0:
-            fail("could not place the token on " + options.host)
+        flags = ["--user", options.user, "--device", device, "--payload", payload_path]
+        if options.cresset_url:
+            token_path = staging + "/cresset-token"
+            write = ssh(options.host, "umask 077; cat > " + shlex.quote(token_path), token.encode("utf-8"))
+            if write.returncode != 0:
+                fail("the script could not upload the notification relay token to " + options.host)
+            flags += ["--cresset-url", options.cresset_url, "--cresset-token-file", token_path]
         if not copy_payload(options.host, payload_path):
             fail("could not copy Hearth to " + options.host)
         print("copied Hearth")
 
-        flags = ["--user", options.user, "--device", device, "--cresset-url", options.cresset_url,
-                 "--cresset-token-file", token_path, "--payload", payload_path]
         if key is not None:
             key_path = staging + "/admin-key.pub"
             upload = ssh(options.host, "cat > " + shlex.quote(key_path), key)

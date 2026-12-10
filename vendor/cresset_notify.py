@@ -73,11 +73,11 @@ def load_config(path=None):
         with open(path, "r", encoding="utf-8-sig") as handle:
             cfg = json.load(handle)
     except FileNotFoundError:
-        raise SystemExit("cresset-notify: no config at %s (set CRESSET_CONFIG or create it)" % path)
+        raise SystemExit("The notification relay configuration is missing.")
     except ValueError as error:
-        raise SystemExit("cresset-notify: %s is not valid JSON: %s" % (path, error))
+        raise SystemExit("The notification relay configuration is not valid JSON: %s" % error)
     if not isinstance(cfg, dict):
-        raise SystemExit("cresset-notify: %s must hold a JSON object" % path)
+        raise SystemExit("The notification relay configuration must hold a JSON object.")
     cfg["_path"] = path
     return cfg
 
@@ -91,7 +91,7 @@ def sender_config(cfg, name):
     merged["name"] = name
     merged["mode"] = entry.get("mode") or cfg.get("default_mode") or "direct"
     if merged["mode"] not in MODES:
-        raise SystemExit("cresset-notify: mode for %s must be one of %s" % (name, ", ".join(MODES)))
+        raise SystemExit("The notification relay delivery mode for %s is invalid." % name)
     if cfg.get("remote_config") is False:
         merged["remote_config"] = False
     merged["_has_entry"] = name in senders
@@ -224,9 +224,9 @@ def http_post(base_url, path, token, payload, timeout):
         body = _safe_response(raw, token)
         if status in (400, 404, 409, 413, 422):
             raise Rejected(status, body)
-        raise NetworkError("Cresset answered HTTP %s" % status)
+        raise NetworkError("The notification relay answered HTTP %s" % status)
     except (urllib.error.URLError, OSError, ValueError) as error:
-        raise NetworkError("could not reach Cresset (%s)" % type(error).__name__)
+        raise NetworkError("The notification relay could not be reached (%s)" % type(error).__name__)
     return status, _safe_response(raw, token)
 
 
@@ -244,9 +244,9 @@ def http_put_file(base_url, path, token, data, timeout):
         body = _safe_response(error.read(), token)
         if status in (400, 404, 409, 413, 415, 422, 429):
             raise Rejected(status, body)
-        raise NetworkError("Cresset answered HTTP %s" % status)
+        raise NetworkError("The notification relay answered HTTP %s" % status)
     except (urllib.error.URLError, OSError, ValueError) as error:
-        raise NetworkError("could not reach Cresset (%s)" % type(error).__name__)
+        raise NetworkError("The notification relay could not be reached (%s)" % type(error).__name__)
     return status, _safe_response(raw, token)
 
 
@@ -270,9 +270,9 @@ def upload_bytes(sender, name, data, transport=None, token=None, private=False):
                                                float(sender.get("upload_timeout_seconds", 60)))
     if private:
         if not isinstance(body.get("id"), str):
-            raise NetworkError("Cresset returned no id for the file")
+            raise NetworkError("The notification relay returned no id for the file")
     elif not isinstance(body.get("url"), str):
-        raise NetworkError("Cresset returned no link for the file")
+        raise NetworkError("The notification relay returned no link for the file")
     return body
 
 
@@ -368,19 +368,19 @@ def _save_remote_entry(path, name, entry, deadline):
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.HTTPError(req.full_url, code, "Cresset redirect refused", headers, fp)
+        raise urllib.error.HTTPError(req.full_url, code, "The notification relay redirect was refused.", headers, fp)
 
 
 def _open_cresset(request, timeout):
     parts = urlsplit(request.full_url)
     if not parts.hostname or parts.username is not None:
-        raise ValueError("invalid Cresset URL")
+        raise ValueError("The notification relay address is invalid.")
     if parts.scheme == "https":
         opener = urllib.request.build_opener(_NoRedirect())
     elif parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1"):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     else:
-        raise ValueError("Cresset requires HTTPS")
+        raise ValueError("The notification relay requires HTTPS.")
     return opener.open(request, timeout=timeout)
 
 
@@ -701,7 +701,7 @@ def deliver(sender, kind, payload, fallback=None, transport=None, token=None):
         direct = run_fallback(sender, event_for_fallback, fallback)
         drained = _retry_spool(sender, transport, token)
         cresset = try_cresset(sender, kind, payload, transport, token) if not drained.get("blocked") else \
-            {"ok": False, "ms": 0, "error": "spool is blocked, Cresset is unreachable"}
+            {"ok": False, "ms": 0, "error": "The spool is blocked because the notification relay is unreachable."}
         if cresset.get("rejected"):
             spool.park(kind, name, key, payload, {"status": cresset.get("status")})
         elif not cresset["ok"]:
@@ -715,7 +715,7 @@ def deliver(sender, kind, payload, fallback=None, transport=None, token=None):
 
     drained = _retry_spool(sender, transport, token)
     if drained.get("blocked"):
-        cresset = {"ok": False, "ms": 0, "error": "spool is blocked, Cresset is unreachable"}
+        cresset = {"ok": False, "ms": 0, "error": "The spool is blocked because the notification relay is unreachable."}
     else:
         cresset = try_cresset(sender, kind, payload, transport, token)
     result["cresset"] = cresset
@@ -795,7 +795,7 @@ def adapt_hook(kind, text, sender):
 
 
 def parse_args(argv):
-    parser = argparse.ArgumentParser(prog="cresset-notify", description="Send events and decisions to Cresset with a fallback and a spool.")
+    parser = argparse.ArgumentParser(prog="notice-relay", description="The notification relay sends events and decisions with a fallback and a spool.")
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("send", "ask"):
         p = sub.add_parser(name)
@@ -883,7 +883,7 @@ def main(argv=None):
             fields["options"] = options
             result = deliver(sender, "ask", build_ask(fields, sender))
     except ValueError as error:
-        print("cresset-notify: " + str(error), file=sys.stderr)
+        print("notice-relay: " + str(error), file=sys.stderr)
         return 2
     print(json.dumps(result))
     return 0 if result["delivered"] else 1
