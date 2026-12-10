@@ -37,9 +37,9 @@ Changing things:
 
 Telling the administrator:
 
-- `notify.admin` with `--arg message="..."` sends the administrator a message (500 characters at most). It runs at once. Use it when you cannot fix something, when something looks wrong that the person cannot see (a failing disk, repeated crashes), or when the person asks you to tell the administrator something. Say what you saw, what you tried, and what the person is waiting for. Do not send the same message twice.
+- `notify.admin` with `--arg message="..."` records a message of up to 500 characters for the administrator. It runs at once and can also deliver the message through a configured notice command. If the result says the message is in the action log, tell the person where Hearth recorded it. Use it when you cannot fix something, when something looks wrong that the person cannot see (a failing disk, repeated crashes), or when the person asks you to tell the administrator something. Say what you saw, what you tried, and what the person is waiting for. Do not send the same message twice.
 
-Some requests run at once. Others wait for the administrator or the person to approve. Tell the person plainly what you asked for and what happened. If the answer is `pending`, say it is waiting for approval and check again with `hearth status ID`.
+Some requests run at once. Others wait for approval. If the answer is `pending`, give the person the request ID and check again with `hearth status ID`. The administrator can find the request through `hearth status` or the activity log and run `hearth approve ID` or `hearth deny ID` as root.
 
 ## How to work a problem
 
