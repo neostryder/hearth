@@ -5,7 +5,10 @@ import socket
 import sys
 import time
 
-from . import paths
+if not __package__:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from hearth import paths  # noqa: E402
 
 DURATIONS = {"m": 60, "h": 3600, "d": 86400}
 POLL_SECONDS = 3

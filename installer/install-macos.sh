@@ -424,8 +424,13 @@ find "$stage/hearth" -type f -exec chmod 644 {} '+'
 install -m 755 "$payload/src/hearthd.py" "$stage/hearthd.py"
 install -m 755 "$payload/src/authkeys.py" "$stage/authkeys.py"
 install -m 755 "$payload/installer/place-desktop.sh" "$stage/place-desktop.sh"
-if [ -f "$payload/vendor/cresset_notify.py" ]; then
-    install -m 644 "$payload/vendor/cresset_notify.py" "$stage/cresset_notify.py"
+adapter="$payload/vendor/cresset_notify.py"
+if [ ! -f "$adapter" ] && [ -f "$etc/cresset.json" ]; then
+    adapter="$lib/cresset_notify.py"
+    [ -f "$adapter" ] || fail "the existing notification relay needs an adapter in the payload"
+fi
+if [ -f "$adapter" ]; then
+    install -m 644 "$adapter" "$stage/cresset_notify.py"
     (cd "$stage" && PYTHONPATH="$PWD" "$python3" -s -B -c 'import cresset_notify')
 fi
 chmod -R go-w "$stage"
@@ -436,12 +441,14 @@ if [ -e "$lib" ]; then
 fi
 mv "$stage" "$lib"
 save_file "$bin/hearth"
-HEARTH_LIB="$lib" "$python3" - "$bin/hearth" <<'PY'
-import os, shlex, sys
-with open(sys.argv[1], "w", encoding="utf-8") as handle:
-    handle.write("#!/bin/sh\nPYTHONPATH=" + shlex.quote(os.environ["HEARTH_LIB"])
-                 + ' exec /usr/bin/python3 -s -m hearth.cli "$@"\n')
-os.chmod(sys.argv[1], 0o755)
+"$python3" -I -B - "$bin/hearth" "$lib/hearth/cli.py" <<'PY'
+import os, shlex, sys, tempfile
+with tempfile.TemporaryDirectory(dir=os.path.dirname(sys.argv[1])) as staging:
+    launcher = os.path.join(staging, "hearth")
+    with open(launcher, "w", encoding="utf-8") as handle:
+        handle.write("#!/bin/sh\nexec /usr/bin/python3 -I -B " + shlex.quote(sys.argv[2]) + ' "$@"\n')
+    os.chmod(launcher, 0o755)
+    os.replace(launcher, sys.argv[1])
 PY
 
 say "writing configuration"
