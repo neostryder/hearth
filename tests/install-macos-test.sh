@@ -360,8 +360,20 @@ echo "macOS Homebrew owner selection checks passed"
     run_darwin() {
         bash "$work/darwin-installer.sh" --payload "$payload" --user standard --device testbox "$@"
     }
-    TEST_ROOT= run_darwin --prefix "$work/shim-prefix" > "$work/shim-prefix.log"
-    check_package "$work/shim-prefix/usr/local/lib/hearth"
+    shim_prefix="$work/shim prefix"
+    TEST_ROOT= run_darwin --prefix "$shim_prefix" --cresset-url https://example.test \
+        --cresset-token-file "$work/input" > "$work/shim-prefix.log"
+    check_package "$shim_prefix/usr/local/lib/hearth"
+    launcher="$shim_prefix/usr/local/bin/hearth"
+    (cd "$payload" && PYTHONHOME="$work/missing" PYTHONPATH="$payload/src" "$launcher" --help) | grep -q '^usage: hearth'
+    cp "$shim_prefix/etc/hearth/cresset.json" "$work/shim-relay.json"
+    mv "$payload/vendor/cresset_notify.py" "$work/adapter.py"
+    TEST_ROOT= run_darwin --prefix "$shim_prefix" >> "$work/shim-prefix.log"
+    cmp "$work/shim-relay.json" "$shim_prefix/etc/hearth/cresset.json"
+    cmp "$work/input" "$shim_prefix/etc/hearth/cresset-token"
+    cmp "$work/adapter.py" "$shim_prefix/usr/local/lib/hearth/cresset_notify.py"
+    mv "$work/adapter.py" "$payload/vendor/cresset_notify.py"
+    echo "macOS reinstall preserves the relay settings and adapter"
     mkdir -p "$TEST_ROOT/opt/homebrew/bin"
     printf '#!/bin/sh\n' > "$TEST_ROOT/opt/homebrew/bin/brew"
     chmod +x "$TEST_ROOT/opt/homebrew/bin/brew"

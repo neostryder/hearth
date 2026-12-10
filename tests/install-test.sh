@@ -34,6 +34,9 @@ for f in usr/local/lib/hearth/hearthd.py usr/local/lib/hearth/hearth/core.py usr
 done
 grep -q '"device": "testbox"' "$work/root/etc/hearth/config.json"
 echo "files ok"
+launcher="$work/root/usr/local/bin/hearth"
+(cd "$payload" && PYTHONHOME="$work/missing" PYTHONPATH="$payload/src" "$launcher" --help) | grep -q '^usage: hearth'
+cp "$launcher" "$work/initial-launcher"
 bad_modes=$(find "$lib/hearth" \( -type d ! -perm 755 -o -type f ! -perm 644 \) -print)
 [ -z "$bad_modes" ] || { printf 'wrong package modes:\n%s\n' "$bad_modes"; exit 1; }
 for executable in "$lib" "$lib/hearthd.py" "$lib/authkeys.py" "$lib/place-desktop.sh"; do
@@ -73,6 +76,7 @@ fi
 grep -q 'cannot read the admin public key' "$work/rollback.log"
 [ -f "$lib/previous-tree" ]
 [ ! -e "$lib.old" ]
+cmp "$launcher" "$work/initial-launcher"
 echo "rollback restored the previous helper"
 cmp "$work/initial.json" "$etc/cresset.json"
 cmp "$work/initial-token" "$etc/cresset-token"
@@ -104,6 +108,13 @@ systemd-run() {
     [[ " $* " = *" --uid=$TEST_USER --working-directory=/ "* &&
         "${!#}" = *'hermes desktop --build-only'*'/usr/local/lib/hearth/place-desktop.sh'* ]]
 }
+install() {
+    if [[ "${!#}" = "$TEST_HOME/"* && "${TEST_PRIMARY-}" != 1 ]]; then
+        echo 'the installer wrote a skill outside the primary user runner' >&2
+        return 1
+    fi
+    command install "$@"
+}
 runuser() {
     if [ "$(find . -prune -perm -001 -print)" != . ]; then
         echo 'runuser inherited a directory that another user cannot search' >&2
@@ -114,7 +125,7 @@ runuser() {
     case "$1:$3" in
         bash:*) [[ "$3" = *'--non-interactive' ]] ;;
         env:bash) [[ "$5" = *'hermes config set model.default MiniMax-M4'* ]] ;;
-        install:*|env:python3) "$@" ;;
+        install:*|sh:*|env:python3) TEST_PRIMARY=1 "$@" ;;
         *) return 1 ;;
     esac
 }
@@ -134,6 +145,7 @@ if grep -qi cresset "$work/linux.log"; then
     exit 1
 fi
 [ -f "$work/home/.hermes/skills/devops/hearth/SKILL.md" ]
+cmp "$payload/hermes-skill/hearth/SKILL.md" "$work/home/.hermes/skills/devops/hearth/SKILL.md"
 printf 'MINIMAX_API_KEY=%s\n' "$(cat "$work/initial-token")" | cmp -s - "$work/home/.hermes/.env"
 echo "Linux installer ran user commands from a searchable directory"
 
@@ -153,6 +165,22 @@ grep -q '"device": "testbox"' "$work/root/etc/hearth/config.json" || { echo "rer
 [ ! -e "$lib/previous-tree" ]
 [ ! -e "$lib.old" ]
 echo "rerun keeps config"
+
+cp "$here/src/hearthd.py" "$payload/src/hearthd.py"
+mv "$payload/vendor/cresset_notify.py" "$work/adapter.py"
+bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" --payload "$payload" >/dev/null
+cmp "$work/initial.json" "$etc/cresset.json"
+cmp "$work/initial-token" "$etc/cresset-token"
+cmp "$work/adapter.py" "$lib/cresset_notify.py"
+mv "$lib/cresset_notify.py" "$work/installed-adapter.py"
+if bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" --payload "$payload" >"$work/adapter.log" 2>&1; then
+    echo "the installer accepted a relay without an adapter"
+    exit 1
+fi
+grep -q 'the existing notification relay needs an adapter in the payload' "$work/adapter.log"
+cmp "$work/initial.json" "$etc/cresset.json"
+mv "$work/installed-adapter.py" "$lib/cresset_notify.py"
+echo "rerun preserves the relay settings and adapter"
 
 tok_before=$(cat "$etc/cresset-token")
 bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)"     --cresset-url https://old.example --cresset-token-file "$etc/cresset-token" >/dev/null
