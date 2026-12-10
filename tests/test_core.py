@@ -111,7 +111,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(store.load(reply["id"])["state"], "done")
         self.assertEqual(self.notifier.sent[0][1], "transactional")
 
-    def test_unvetted_request_waits_and_asks_aaron(self):
+    def test_unvetted_request_waits_and_asks_the_administrator(self):
         reply = self.ask("request", action="install.flatpak", args={"app": "com.example.Thing"}, via="hermes")
         self.assertEqual(reply["state"], "pending")
         self.assertEqual(self.launched, [])
@@ -131,7 +131,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(store.load(reply["id"])["state"], "pending")
         self.assertEqual(self.launched, [])
 
-    def test_grant_needs_root_and_lets_aaron_approve_anything(self):
+    def test_grant_needs_root_and_lets_the_administrator_approve_anything(self):
         reply = self.ask("request", action="run", args={"command": "id"})
         self.assertFalse(self.ask("grant", id=reply["id"])["ok"])
         granted = self.ask("grant", uid=ROOT_UID, id=reply["id"])
@@ -257,8 +257,8 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.runner.calls, [])
         self.assertIn("remote help was paused", store.tail(paths.ACTIVITY_LOG, 1)[0])
 
-    def test_message_to_aaron_goes_through_the_cresset_kit(self):
-        reply = self.ask("request", action="notify.aaron", args={"message": "Steam will not open"})
+    def test_message_to_the_administrator_goes_through_the_cresset_kit(self):
+        reply = self.ask("request", action="notify.admin", args={"message": "Steam will not open"})
         item = self.engine.run_request(reply["id"])
         self.assertEqual(item["state"], "done")
         argv = self.runner.calls[0]
@@ -266,6 +266,29 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(argv[1].startswith("CRESSET_CONFIG="))
         self.assertIn("cresset_notify.py", argv[3])
         self.assertEqual(argv[argv.index("--description") + 1], "Steam will not open")
+
+    def test_administrator_name_comes_from_the_config(self):
+        named = core.Core({"device": "test-box", "primary_user": "nobody", "admin_name": "Sam"},
+                          copy.deepcopy(policy.DEFAULT_POLICY), notifier=self.notifier,
+                          launch=self.launched.append, clock=lambda: self.now, run=self.runner,
+                          busy=lambda: False, operator_uid=USER_UID)
+        reply = named.handle({"op": "request", "action": "run", "args": {"command": "id"}}, USER_UID)
+        self.assertEqual(reply["state"], "pending")
+        self.assertIn("Waiting for Sam to approve it.", store.tail(paths.ACTIVITY_LOG, 1)[0])
+        refused = named.handle({"op": "approve", "id": reply["id"]}, USER_UID)
+        self.assertEqual(refused["error"], "Only Sam can approve that one.")
+
+    def test_administrator_defaults_to_a_plain_description(self):
+        reply = self.ask("request", action="run", args={"command": "id"})
+        self.assertIn("Waiting for the administrator to approve it.", store.tail(paths.ACTIVITY_LOG, 1)[0])
+        self.assertEqual(self.ask("approve", id=reply["id"])["error"], "Only the administrator can approve that one.")
+
+    def test_the_old_notify_action_name_still_works(self):
+        reply = self.ask("request", action="notify.aaron", args={"message": "Steam will not open"})
+        self.assertTrue(reply["ok"])
+        item = self.engine.run_request(reply["id"])
+        self.assertEqual(item["state"], "done")
+        self.assertIn("cresset_notify.py", self.runner.calls[0][3])
 
     def test_game_status_check_reads_the_status_file(self):
         reply = self.ask("request", action="diag.games")

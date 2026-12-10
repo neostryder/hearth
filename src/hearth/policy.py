@@ -14,7 +14,7 @@ DEFAULT_POLICY = {
         "diag.updates",
         "diag.os",
         "diag.games",
-        "notify.aaron",
+        "notify.admin",
         "update.os",
         "update.flatpak",
         "update.brew",
@@ -46,7 +46,7 @@ DEFAULT_POLICY = {
 
 ARG_RULES = {
     "diag.journal": {"lines": r"[0-9]{1,3}"},
-    "notify.aaron": {"message": r"[^\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]{1,500}"},
+    "notify.admin": {"message": r"[^\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]{1,500}"},
     "install.flatpak": {"app": r"[A-Za-z0-9][A-Za-z0-9_.-]{2,119}"},
     "install.package": {"name": r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,79}"},
     "install.brew": {"name": r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,79}"},
@@ -63,7 +63,7 @@ KNOWN_ACTIONS = {
     "diag.updates",
     "diag.os",
     "diag.games",
-    "notify.aaron",
+    "notify.admin",
     "update.os",
     "update.flatpak",
     "update.brew",
@@ -83,6 +83,14 @@ class Decision:
         self.why = why
 
 
+# Names that earlier versions used for an action. Requests and saved policy files that still use one keep working.
+ACTION_ALIASES = {"notify.aaron": "notify.admin"}
+
+
+def canonical(action):
+    return ACTION_ALIASES.get(action, action) if isinstance(action, str) else action
+
+
 def load_policy(path):
     policy = copy.deepcopy(DEFAULT_POLICY)
     try:
@@ -90,6 +98,9 @@ def load_policy(path):
             policy.update(json.load(handle))
     except FileNotFoundError:
         pass
+    for key in ("auto_actions", "never_self_approve"):
+        if isinstance(policy.get(key), list):
+            policy[key] = [canonical(name) for name in policy[key]]
     return policy
 
 

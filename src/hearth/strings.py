@@ -7,7 +7,7 @@ WHAT = {
     "diag.updates": "check for waiting updates",
     "diag.os": "read the system version",
     "diag.games": "check whether a game is running and AI is paused",
-    "notify.aaron": "send Aaron a message",
+    "notify.admin": "send {admin} a message",
     "update.os": "download system updates",
     "update.flatpak": "update apps",
     "update.brew": "update Homebrew apps and packages",
@@ -22,11 +22,11 @@ WHAT = {
 TEXT = {
     "who_hermes": "Hermes",
     "who_user": "You",
-    "who_admin": "Aaron",
+    "who_admin": "{Admin}",
     "asked": "{who} asked to {what}.",
     "auto": "It is on the pre-approved list, so it ran without waiting.",
-    "waiting": "Waiting for Aaron to approve it.",
-    "approved_admin": "Aaron approved it.",
+    "waiting": "Waiting for {admin} to approve it.",
+    "approved_admin": "{Admin} approved it.",
     "approved_self": "You approved it.",
     "denied": "It was turned down.",
     "expired": "Nobody answered in time, so it was dropped.",
@@ -38,13 +38,13 @@ TEXT = {
     "paused_now": "Remote help is paused until {until}.",
     "paused_now_forever": "Remote help is paused until you turn it back on.",
     "restart_busy": "A game or video call looks active, so the restart was put off.",
-    "only_admin": "Only Aaron can approve that one.",
+    "only_admin": "Only {admin} can approve that one.",
     "unknown_action": "That is not something this helper can do.",
     "bad_args": "The request was not complete: {why}",
     "no_request": "No request with that number.",
     "not_pending": "That request is not waiting for an answer.",
     "need_root": "That needs administrator rights.",
-    "notify_skipped": "Aaron was not told because the notice channel is not set up.",
+    "notify_skipped": "{Admin} was not told because the notice channel is not set up.",
     "doctor_running": "Hearth is running on {device}.",
     "doctor_paused": "Hearth is paused until {until}.",
     "doctor_not_paused": "Hearth is not paused.",
@@ -69,3 +69,17 @@ TEXT = {
     "recovered_title": "{device}: Cresset is reachable again",
     "recovered_body": "The approval check on {device} reached Cresset again.",
 }
+
+
+DEFAULT_ADMIN = "the administrator"
+
+
+def voice(admin):
+    """Return the message tables with the administrator's name filled in."""
+    name = (admin or DEFAULT_ADMIN).replace("{", "").replace("}", "").strip() or DEFAULT_ADMIN
+    capital = name[:1].upper() + name[1:]
+
+    def fill(table):
+        return {key: value.replace("{admin}", name).replace("{Admin}", capital) for key, value in table.items()}
+
+    return fill(TEXT), fill(WHAT)

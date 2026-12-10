@@ -2,7 +2,7 @@ import os
 import re
 import subprocess
 
-from . import paths, system
+from . import paths, policy, system
 
 OUTPUT_LIMIT = 4000
 SECRET_LINE = re.compile(r"token|secret|password|key\s*=|bearer|[a-z0-9+/_-]{32,}", re.I)
@@ -12,7 +12,7 @@ PAUSED_REASON = "remote help was paused"
 def steps_for(action, args, config):
     if action == "diag.uptime":
         return [["uptime"]]
-    if action == "notify.aaron":
+    if action == "notify.admin":
         device = config.get("device", "this computer")
         return [["env", "CRESSET_CONFIG=" + paths.CRESSET_CONFIG, "python3",
                  os.path.join(paths.LIB, "cresset_notify.py"), "send",
@@ -49,6 +49,7 @@ def redact_output(output):
 
 
 def execute(action, args, config, run=subprocess.run, busy=is_busy, paused=lambda: False):
+    action = policy.canonical(action)
     if action == "system.restart" and busy():
         return {"ok": False, "exit": None, "output": "", "reason": "busy", "lines": 0}
     steps = steps_for(action, args, config)

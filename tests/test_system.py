@@ -101,7 +101,7 @@ class SystemTests(unittest.TestCase):
             ("diag.os", {}, [["cat", "/etc/os-release"], ["uname", "-r"]], [["sw_vers"], ["uname", "-r"]]),
             ("diag.games", {}, [["sh", "-c", system.GAMES_REPORT]],
              [["printf", "%s\\n", "No game helper is installed on this Mac."]]),
-            ("notify.aaron", {"message": "hello"}, notice, notice),
+            ("notify.admin", {"message": "hello"}, notice, notice),
             ("update.os", {}, [["rpm-ostree", "upgrade"]], [["softwareupdate", "--install", "--recommended"]]),
             ("update.flatpak", {}, [["flatpak", "update", "-y", "--noninteractive"]], None),
             ("update.brew", {}, None, [as_test + [brew, "update"], as_test + [brew, "upgrade"]]),

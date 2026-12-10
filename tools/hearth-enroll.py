@@ -102,6 +102,7 @@ def main():
     parser.add_argument("host", help="SSH name or address of the device")
     parser.add_argument("--user", required=True, help="the person who uses the computer")
     parser.add_argument("--device", help="short device name (default: the SSH host name)")
+    parser.add_argument("--admin-name", help="how messages refer to the person who approves requests (default: the administrator)")
     parser.add_argument("--cresset-url", default=os.environ.get("HEARTH_CRESSET_URL", ""), help="Cresset base URL")
     parser.add_argument("--admin-token-command", help="command that prints the Cresset admin token")
     parser.add_argument("--ssh-admin-key", help="public key file to allow for the optional hearth-admin account")
@@ -175,6 +176,8 @@ def main():
 
         flags = ["--user", options.user, "--device", device, "--cresset-url", options.cresset_url,
                  "--cresset-token-file", token_path, "--payload", payload_path]
+        if options.admin_name:
+            flags += ["--admin-name", options.admin_name]
         if key is not None:
             key_path = staging + "/admin-key.pub"
             upload = ssh(options.host, "cat > " + shlex.quote(key_path), key)

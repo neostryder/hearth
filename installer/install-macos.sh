@@ -7,6 +7,7 @@ payload=$(dirname "${BASH_SOURCE[0]}")/..
 prefix=""
 device=$(hostname -s 2>/dev/null || echo device)
 primary_user=""
+admin_name=""
 install_hermes=auto
 install_warp=auto
 warp_org=""
@@ -24,6 +25,7 @@ usage() {
 usage: install-macos.sh [options]
   --user NAME              the person who uses this computer (required)
   --device NAME            short name for this computer (default: hostname)
+  --admin-name NAME        how messages refer to the person who approves requests (default: the administrator)
   --payload DIR            folder holding src, vendor, hermes-skill and installer
   --cresset-url URL        Cresset address for approval requests
   --cresset-token-file F   file holding this device's Cresset send token
@@ -43,7 +45,7 @@ EOF
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --user|--device|--payload|--cresset-url|--cresset-token-file|--ssh-admin-key|--minimax-key-file|--warp-org|--warp-client-id|--warp-secret-file|--prefix)
+        --user|--device|--admin-name|--payload|--cresset-url|--cresset-token-file|--ssh-admin-key|--minimax-key-file|--warp-org|--warp-client-id|--warp-secret-file|--prefix)
             case "${2-}" in
                 ""|-h|--*) echo "missing value for $1" >&2; usage >&2; exit 2 ;;
             esac
@@ -52,6 +54,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --user) primary_user="$2"; shift 2 ;;
         --device) device="$2"; shift 2 ;;
+        --admin-name) admin_name="$2"; shift 2 ;;
         --payload) payload="$2"; shift 2 ;;
         --cresset-url) cresset_url="$2"; shift 2 ;;
         --cresset-token-file) cresset_token_file="$2"; shift 2 ;;
@@ -444,15 +447,17 @@ PY
 
 say "writing configuration"
 save_file "$etc/config.json"
-"$python3" - "$etc/config.json" "$device" "$primary_user" "$brew_user" "$prefix" <<'PY'
+"$python3" - "$etc/config.json" "$device" "$primary_user" "$brew_user" "$prefix" "$admin_name" <<'PY'
 import json, sys
-path, device, user, brew_user, prefix = sys.argv[1:]
+path, device, user, brew_user, prefix, admin = sys.argv[1:]
 try:
     with open(path, encoding="utf-8") as handle:
         config = json.load(handle)
 except FileNotFoundError:
     config = {"device": device, "sender": "hearth-" + device}
 updated = {**config, "primary_user": user}
+if admin:
+    updated["admin_name"] = admin
 if not prefix:
     if brew_user:
         updated["brew_user"] = brew_user

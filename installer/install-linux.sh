@@ -5,6 +5,7 @@ payload=$(dirname "${BASH_SOURCE[0]}")/..
 prefix=""
 device=$(hostname -s 2>/dev/null || echo device)
 primary_user=""
+admin_name=""
 install_hermes=auto
 install_warp=auto
 warp_org=""
@@ -22,6 +23,7 @@ usage() {
 usage: install-linux.sh [options]
   --user NAME              the person who uses this computer (required)
   --device NAME            short name for this computer (default: hostname)
+  --admin-name NAME        how messages refer to the person who approves requests (default: the administrator)
   --payload DIR            folder holding src, vendor, hermes-skill and installer
   --cresset-url URL        Cresset address for approval requests
   --cresset-token-file F   file holding this device's Cresset send token
@@ -44,6 +46,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --user) primary_user="$2"; shift 2 ;;
         --device) device="$2"; shift 2 ;;
+        --admin-name) admin_name="$2"; shift 2 ;;
         --payload) payload="$2"; shift 2 ;;
         --cresset-url) cresset_url="$2"; shift 2 ;;
         --cresset-token-file) cresset_token_file="$2"; shift 2 ;;
@@ -194,13 +197,26 @@ fi
 
 say "writing configuration"
 if [ ! -f "$etc/config.json" ]; then
-    python3 - "$etc/config.json" "$device" "$primary_user" <<'EOF'
+    python3 - "$etc/config.json" "$device" "$primary_user" "$admin_name" <<'EOF'
 import json, sys
-path, device, user = sys.argv[1:4]
+path, device, user, admin = sys.argv[1:5]
+config = {"device": device, "primary_user": user, "sender": "hearth-" + device}
+if admin:
+    config["admin_name"] = admin
 with open(path, "w", encoding="utf-8") as handle:
-    json.dump({"device": device, "primary_user": user, "sender": "hearth-" + device}, handle, indent=2)
+    json.dump(config, handle, indent=2)
 EOF
     chmod 644 "$etc/config.json"
+elif [ -n "$admin_name" ]; then
+    python3 - "$etc/config.json" "$admin_name" <<'EOF'
+import json, sys
+path, admin = sys.argv[1:3]
+with open(path, encoding="utf-8") as handle:
+    config = json.load(handle)
+config["admin_name"] = admin
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(config, handle, indent=2)
+EOF
 fi
 
 if [ "$owner_approval_only" -eq 1 ]; then

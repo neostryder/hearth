@@ -5,7 +5,7 @@ Hearth lets a family member's Hermes assistant and the family's technical helper
 Run the Linux installer as root:
 
 ```
-sudo ./installer/install-linux.sh --user NAME [--device NAME] [--cresset-url URL --cresset-token-file FILE] [--ssh-admin-key FILE] [--enable-nightly] [--owner-approval-only] [--minimax-key-file FILE] [--warp-org NAME --warp-client-id ID --warp-secret-file FILE] [--no-hermes] [--no-warp]
+sudo ./installer/install-linux.sh --user NAME [--device NAME] [--admin-name NAME] [--cresset-url URL --cresset-token-file FILE] [--ssh-admin-key FILE] [--enable-nightly] [--owner-approval-only] [--minimax-key-file FILE] [--warp-org NAME --warp-client-id ID --warp-secret-file FILE] [--no-hermes] [--no-warp]
 ```
 
 The installer creates the `hearth` group and adds the primary user to it. Every install also installs Cloudflare WARP and runs Hermes's own upstream installer for that user, then queues a Hermes Desktop build that runs at the lowest priority and starts only when no Steam game is running; `--no-warp` and `--no-hermes` skip them. `--warp-org`, `--warp-client-id`, and `--warp-secret-file` enroll WARP into a Zero Trust team without a login, and `--minimax-key-file` makes MiniMax-M4 the default Hermes model. Secret files are read once and never printed. For a test install, `--prefix DIR` puts everything in a folder and leaves the system services alone.
@@ -24,10 +24,12 @@ An administrator can run the macOS installer through sudo with `--user NAME` to 
 
 When you reinstall on macOS, `--user` sets the primary user. Nightly maintenance keeps its current setting unless you pass `--enable-nightly`. Pass `--cresset-url` and `--cresset-token-file` together, and give `--ssh-admin-key` a single-line SSH public key. If the upstream Hermes installer or a Hermes model setting fails, the installer prints the command to retry.
 
+The Linux and macOS installers and the enroll tool accept an optional `--admin-name NAME` flag, which saves the name as `admin_name` in `/etc/hearth/config.json` so that approval messages say "Waiting for NAME to approve it." Without the flag, messages say "the administrator". To change the saved name, run the installer again with a new `--admin-name` value.
+
 To enroll a Linux or macOS computer from the owner's computer, run the enrollment script:
 
 ```
-python tools/hearth-enroll.py HOST --user NAME --cresset-url URL [--device NAME] [--admin-token-command CMD] [--ssh-admin-key FILE] [--minimax-key-command CMD] [--warp-org NAME --warp-client-id ID --warp-secret-command CMD] [--plan]
+python tools/hearth-enroll.py HOST --user NAME --cresset-url URL [--device NAME] [--admin-name NAME] [--admin-token-command CMD] [--ssh-admin-key FILE] [--minimax-key-command CMD] [--warp-org NAME --warp-client-id ID --warp-secret-command CMD] [--plan]
 ```
 
 The script mints a send-scope, owner-only Cresset source named hearth-DEVICE and writes its token to the device over SSH without printing it. It then copies Hearth to the device, runs the installer with sudo, and runs `hearth doctor`. Last, it deletes the token copy and the payload. The Cresset admin token comes from CRESSET_ADMIN_TOKEN or from the command given with `--admin-token-command`. With `--plan`, the script lists its steps and changes nothing. The device needs SSH key login and passwordless sudo.
@@ -41,7 +43,7 @@ A program asks for an action by name through `hearth`. Hearth accepts only these
 - Diagnostics: `diag.disk`, `diag.uptime`, `diag.journal`, `diag.network`, `diag.services`, `diag.updates`, `diag.os`, `diag.games`
 - Updates: `update.os`, `update.flatpak` (Linux), `update.brew` (macOS), `update.hermes`
 - Installs: `install.flatpak` (Linux), `install.brew` (macOS), `install.package`
-- Messages: `notify.aaron`, which sends the administrator a short note through Cresset
+- Messages: `notify.admin`, which sends the administrator a short note through Cresset
 - `system.restart`
 - `run`, a custom shell command
 
@@ -59,7 +61,7 @@ When a request finishes, the completion notice carries the action, the exit stat
 
 The approval timer also sends a transactional heartbeat to Cresset once a day. If the timer cannot reach Cresset for 30 minutes while requests wait, it sends one warning notice, and it sends one more notice when Cresset answers again.
 
-The skill in hermes-skill/hearth tells Hermes to ask Hearth instead of using sudo, never to approve its own requests, how to work a problem, and how to message the administrator with `notify.aaron`. The skill in hermes-skill/linux-gaming is Linux-only and covers Steam, Proton, and NVIDIA troubleshooting on an immutable gaming system. On macOS, `diag.games` reports that no game helper applies.
+The skill in hermes-skill/hearth tells Hermes to ask Hearth instead of using sudo, never to approve its own requests, how to work a problem, and how to message the administrator with `notify.admin`. The skill in hermes-skill/linux-gaming is Linux-only and covers Steam, Proton, and NVIDIA troubleshooting on an immutable gaming system. On macOS, `diag.games` reports that no game helper applies.
 
 ## Policy
 
