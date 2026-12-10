@@ -5,6 +5,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 bash -n "$here/installer/install-linux.sh"
 echo "syntax ok"
+if bash "$here/installer/install-linux.sh" --help | grep -qi cresset; then
+    echo "ordinary installer help shows a private option"
+    exit 1
+fi
 grep -qx 'SocketGroup=hearth' "$here/installer/systemd/hearth.socket"
 grep -qx 'SocketMode=0660' "$here/installer/systemd/hearth.socket"
 printf 'ssh-ed25519 AAAATESTKEY test\n' > "$work/key.pub"
@@ -124,6 +128,11 @@ mkdir -p "$work/linux/etc/systemd/system"
         --no-warp --minimax-key-file ../initial-token > "$work/linux.log"
 )
 grep -qxF -- '-- done' "$work/linux.log"
+[ ! -e "$work/linux/etc/hearth/cresset.json" ]
+if grep -qi cresset "$work/linux.log"; then
+    echo "ordinary installer output mentions a private option"
+    exit 1
+fi
 [ -f "$work/home/.hermes/skills/devops/hearth/SKILL.md" ]
 printf 'MINIMAX_API_KEY=%s\n' "$(cat "$work/initial-token")" | cmp -s - "$work/home/.hermes/.env"
 echo "Linux installer ran user commands from a searchable directory"

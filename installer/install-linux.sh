@@ -25,8 +25,6 @@ usage: install-linux.sh [options]
   --device NAME            short name for this computer (default: hostname)
   --admin-name NAME        how messages refer to the person who approves requests (default: the administrator)
   --payload DIR            folder holding src, vendor, hermes-skill and installer
-  --cresset-url URL        Cresset address for approval requests
-  --cresset-token-file F   file holding this device's Cresset send token
   --ssh-admin-key FILE     public key that may sign in as hearth-admin
   --enable-nightly         turn on the nightly maintenance timer
   --owner-approval-only    only the owner can approve a request (the person at the computer and Hermes cannot)
@@ -78,6 +76,12 @@ fail() { echo "error: $*" >&2; exit 1; }
 say() { echo "-- $*"; }
 
 [ -n "$primary_user" ] || { usage >&2; fail "--user is required"; }
+if [ -n "$cresset_url$cresset_token_file" ]; then
+    [ -n "$cresset_url" ] && [ -n "$cresset_token_file" ] \
+        || fail "the notification relay address and token file go together"
+    [ -r "$cresset_token_file" ] || fail "the installer cannot read the notification relay token file"
+    [ -f "$payload/vendor/cresset_notify.py" ] || fail "the payload is missing the notification relay adapter"
+fi
 [ "$(uname -s)" = "Linux" ] || fail "this installer is for Linux"
 if [ -z "$prefix" ]; then
     [ "$(id -u)" -eq 0 ] || fail "run as root, for example with sudo"
@@ -99,7 +103,7 @@ if [ -n "$warp_org$warp_client_id$warp_secret_file" ] && { [ -z "$warp_org" ] ||
 fi
 command -v python3 >/dev/null || fail "python3 is required"
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || fail "python 3.9 or newer is required"
-for needed in src/hearth src/hearthd.py src/authkeys.py vendor/cresset_notify.py installer/systemd installer/place-desktop.sh; do
+for needed in src/hearth src/hearthd.py src/authkeys.py installer/systemd installer/place-desktop.sh; do
     [ -e "$payload/$needed" ] || fail "payload is missing $needed"
 done
 
@@ -175,9 +179,12 @@ find "$stage/hearth" -type f -exec chmod 644 {} +
 install -m 755 "$payload/src/hearthd.py" "$stage/hearthd.py"
 install -m 755 "$payload/src/authkeys.py" "$stage/authkeys.py"
 install -m 755 "$payload/installer/place-desktop.sh" "$stage/place-desktop.sh"
-install -m 644 "$payload/vendor/cresset_notify.py" "$stage/cresset_notify.py"
+if [ -f "$payload/vendor/cresset_notify.py" ]; then
+    install -m 644 "$payload/vendor/cresset_notify.py" "$stage/cresset_notify.py"
+    (cd "$stage" && PYTHONPATH="$PWD" python3 -s -B -c 'import cresset_notify')
+fi
 chmod -R go-w "$stage"
-(cd "$stage" && PYTHONPATH="$PWD" python3 -s -B -c 'import hearthd, authkeys, cresset_notify; from hearth import cli')
+(cd "$stage" && PYTHONPATH="$PWD" python3 -s -B -c 'import hearthd, authkeys; from hearth import cli')
 
 if [ -e "$lib" ]; then
     mv -T -- "$lib" "$backup"
@@ -236,7 +243,6 @@ EOF
 fi
 
 if [ -n "$cresset_url" ] && [ -n "$cresset_token_file" ]; then
-    [ -r "$cresset_token_file" ] || fail "cannot read the Cresset token file"
     if [ -f "$etc/cresset.json" ]; then
         install -m 600 -T -- "$etc/cresset.json" "$etc/cresset.json.old"
         cresset_config_saved=1
@@ -263,8 +269,6 @@ with open(path, "w", encoding="utf-8") as handle:
     json.dump(config, handle, indent=2)
 EOF
     chmod 600 "$etc/cresset.json"
-else
-    say "no Cresset settings given, so approval requests will wait locally until they are set"
 fi
 
 if [ -n "$admin_key" ]; then
@@ -313,9 +317,7 @@ systemctl daemon-reload
 systemctl enable hearth.socket
 socket_restarted=1
 systemctl restart hearth.socket
-if [ -f "$etc/cresset.json" ]; then
-    systemctl enable --now hearth-poll.timer
-fi
+systemctl enable --now hearth-poll.timer
 if [ "$enable_nightly" -eq 1 ]; then
     systemctl enable --now hearth-maintenance.timer
 fi

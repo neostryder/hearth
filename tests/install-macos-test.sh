@@ -12,6 +12,10 @@ for plist in "$here"/installer/launchd/*.plist; do
     python3 -c 'import plistlib,sys; plistlib.load(open(sys.argv[1],"rb"))' "$plist"
 done
 echo "macOS installer syntax and launchd plist checks passed"
+if bash "$installer" --help | grep -qi cresset; then
+    echo "ordinary installer help shows a private option"
+    exit 1
+fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -43,8 +47,8 @@ reject '--device requires' --device '.bad'
 reject '--device requires' --device 'foo/bar'
 reject '--device requires' --device "$(printf '%042d' 0)"
 reject '--device requires' --device $'testbox\n'
-reject '--cresset-url and --cresset-token-file go together' --cresset-url https://example.test
-reject '--cresset-url and --cresset-token-file go together' --cresset-token-file "$work/input"
+reject 'the notification relay address and token file go together' --cresset-url https://example.test
+reject 'the notification relay address and token file go together' --cresset-token-file "$work/input"
 for key in key invalid.pub multiple.pub private-marker.pub; do
     reject '--ssh-admin-key requires a single-line SSH public key' --ssh-admin-key "$work/$key"
 done
