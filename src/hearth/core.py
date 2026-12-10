@@ -131,11 +131,12 @@ class Core:
             "state": item["state"],
             "who": item["who"],
             "self_approvable": item["action"] != "run" and item["self_approvable"],
-            "requester_reason": item["reason"],
+            "reason": item["reason"],
             "result": result,
         }
         if include_args:
             reply["args"] = item["args"]
+            reply["requester_reason"] = reply.pop("reason")
         if item["state"] == "denied":
             reply["denied_by"] = item.get("approver")
         return reply
@@ -219,7 +220,8 @@ class Core:
 
     def can_self_decide(self, item, now):
         decision = policy_module.evaluate(self.policy, item["action"], item["args"], local_minutes(now))
-        return item["self_approvable"] and decision.kind == "ask" and decision.self_approvable
+        return (item["self_approvable"] and decision.self_approvable
+                and self.policy.get("self_approve", True) is True)
 
     def op_approve(self, message, peer_uid, now):
         by_admin = peer_uid == 0

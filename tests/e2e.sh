@@ -23,14 +23,22 @@ id=$(run request diag.os --via hermes | python3 -c 'import json,sys; print(json.
 sleep 2
 run status "$id" | grep -q '"state": "done"' && echo "diag done"
 echo "== custom command waits, self-approve refused"
-rid=$(run request run --arg command=id --via hermes | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+rid=$(run request run --arg command=id --reason "Check the account" --via hermes | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 run status | grep -q "$rid"
 run log | grep -Fq "The request ID is $rid."
+HEARTH_DEV_ROOT=1 run status "$rid" | python3 -c 'import json,sys; item=json.load(sys.stdin); assert item["args"] == {"command": "id"} and item["requester_reason"] == "Check the account"'
 run approve "$rid" >/dev/null 2>&1 && { echo "FAIL self-approve allowed"; exit 1; } || echo "self-approve refused"
 echo "== admin approval executes it"
 HEARTH_DEV_ROOT=1 run approve "$rid" | grep -q '"state": "approved"'
 sleep 2
 run status "$rid" | grep -q '"state": "done"' && echo "custom command done"
+echo "== admin denial records its actor"
+did=$(run request run --arg command=id | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+if run deny "$did" >/dev/null 2>&1; then
+    echo "The primary user denied an administrator-only request."
+    exit 1
+fi
+HEARTH_DEV_ROOT=1 run deny "$did" | grep -q '"denied_by": "admin"'
 echo "== pause blocks, resume restores"
 run pause 5m >/dev/null
 run request diag.disk >/dev/null 2>&1 && { echo "FAIL ran while paused"; exit 1; } || echo "blocked while paused"

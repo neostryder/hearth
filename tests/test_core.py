@@ -4,6 +4,7 @@ import importlib
 import json
 import multiprocessing
 import os
+import runpy
 import shutil
 import socket
 import stat
@@ -297,15 +298,17 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(self.runner.calls, [])
         self.assertIn("remote help was paused", store.tail(paths.ACTIVITY_LOG, 1)[0])
 
-    def test_message_to_the_administrator_goes_through_the_cresset_kit(self):
-        reply = self.ask("request", action="notify.admin", args={"message": "Steam will not open"})
+    def test_dash_leading_message_goes_through_the_relay(self):
+        reply = self.ask("request", action="notify.admin", args={"message": "--help"})
         with patch.object(notify.os.path, "isfile", return_value=True):
             item = self.engine.run_request(reply["id"])
         self.assertEqual(item["state"], "done")
         argv = self.runner.calls[0]
-        self.assertEqual(argv[2], notify.kit_path())
-        self.assertEqual(argv[argv.index("--class") + 1], "help-wanted")
-        self.assertEqual(argv[argv.index("--description") + 1], "Steam will not open")
+        self.assertEqual(argv[1:4], ["-I", "-B", notify.kit_path()])
+        relay = runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "vendor", "cresset_notify.py"))
+        parsed = relay["parse_args"](argv[4:])
+        self.assertEqual(parsed.description, "--help")
+        self.assertEqual(vars(parsed)["class"], "help-wanted")
 
     def test_message_without_a_notice_channel_is_in_the_action_log(self):
         reply = self.ask("request", action="notify.admin", args={"message": "Steam will not open"})
@@ -319,7 +322,8 @@ class CoreTests(unittest.TestCase):
         command = [os.path.abspath("notice-hook"), "--body"]
         runner = Mock(return_value=SimpleNamespace(returncode=0))
         self.engine.notifier = notify.Notifier({"notify_command": command}, run=runner)
-        request = self.ask("request", action="run", args={"command": "id"}, reason="; $(id)\nsecond line")
+        with patch.object(notify, "executable_problem", return_value=None):
+            request = self.ask("request", action="run", args={"command": "id"}, reason="; $(id)\nsecond line")
         self.assertEqual(request["state"], "pending")
         self.assertTrue(store.load(request["id"])["notified"])
         argv = runner.call_args.args[0]
@@ -458,10 +462,13 @@ class CoreTests(unittest.TestCase):
     def test_only_root_status_includes_the_complete_stored_arguments(self):
         args = {"command": "printf " + "x" * 1200 + "\n"}
         reply = self.ask("request", action="run", args=args, reason="Check uptime")
-        self.assertNotIn("args", self.ask("status", id=reply["id"]))
+        user_status = self.ask("status", id=reply["id"])
+        self.assertNotIn("args", user_status)
+        self.assertEqual(user_status["reason"], "Check uptime")
         self.assertNotIn("args", self.ask("pending", uid=ROOT_UID)["items"][0])
         status = self.ask("status", uid=ROOT_UID, id=reply["id"])
         self.assertEqual(status["args"], args)
+        self.assertNotIn("reason", status)
         self.assertEqual(status["requester_reason"], "Check uptime")
 
 
@@ -532,11 +539,13 @@ class NoticeSettingsTests(unittest.TestCase):
         command = [os.path.abspath("notice-hook")]
         runner = Mock(return_value=SimpleNamespace(returncode=0))
         notifier = notify.Notifier({"notify_command": command}, run=runner)
-        with patch.object(notify, "call", side_effect=[{"exit": 0}, {"exit": 1}]) as relay:
+        with patch.object(notify, "call", side_effect=[{"exit": 0}, {"exit": 1}]) as relay, \
+                patch.object(notify, "executable_problem", return_value=None):
             notifier.ask("hearth-box", "Waiting", "Details", "hearth:box:abc")
             runner.assert_not_called()
             self.assertEqual(notifier.ask("hearth-box", "Waiting", "Details", "hearth:box:abc"), {"exit": 0})
         self.assertIn("approve=Approve", relay.call_args.args[0])
+        self.assertIn("--description=Details", relay.call_args.args[0])
         self.assertIn("hearth:box:abc", relay.call_args.args[0])
         self.assertEqual(runner.call_args.args[0], command + ["Waiting\nRequest ID: abc\nDetails"])
 
@@ -545,10 +554,52 @@ class NoticeSettingsTests(unittest.TestCase):
         runner = Mock(side_effect=subprocess.TimeoutExpired(command, 5))
         engine = core.Core({"notify_command": command}, policy.DEFAULT_POLICY,
                            notifier=notify.Notifier({"notify_command": command}, run=runner))
-        request = engine.handle({"op": "request", "action": "run", "args": {"command": "id"}}, ROOT_UID)
+        with patch.object(notify, "executable_problem", return_value=None):
+            request = engine.handle({"op": "request", "action": "run", "args": {"command": "id"}}, ROOT_UID)
+        runner.assert_called_once()
         self.assertEqual(request["state"], "pending")
         self.assertFalse(store.load(request["id"])["notified"])
         self.assertIn(request["id"], store.tail(paths.ACTIVITY_LOG, 1)[0])
+
+    def test_hook_checks_all_path_components_and_follows_trusted_links(self):
+        directory = SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o755)
+        executable = SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o755)
+        link = SimpleNamespace(st_uid=0, st_mode=stat.S_IFLNK | 0o777)
+        entries = {"/": directory, "/bin": link, "/usr": directory, "/usr/bin": directory,
+                   "/usr/bin/notice": executable}
+
+        def lstat(path):
+            try:
+                return entries[str(path)]
+            except KeyError:
+                raise FileNotFoundError from None
+
+        program = "/bin/notice"
+        with patch.object(notify.os, "lstat", side_effect=lstat), \
+                patch.object(notify.os, "readlink", return_value="usr/bin"), \
+                patch.object(notify.os, "access", return_value=True) as access:
+            self.assertIsNone(notify.executable_problem(program))
+            access.assert_called_once_with(program, os.X_OK)
+            access.return_value = False
+            self.assertEqual(notify.executable_problem(program), "doctor_hook_unusable")
+            for path in ("/", "/usr", "/usr/bin", "/usr/bin/notice"):
+                original = entries[path]
+                for uid, mode in ((1000, 0), (0, 0o020), (0, 0o002)):
+                    with self.subTest(path=path, uid=uid, mode=mode), patch.dict(entries, {
+                        path: SimpleNamespace(st_uid=uid, st_mode=original.st_mode | mode),
+                    }):
+                        self.assertEqual(notify.executable_problem(program), "doctor_hook_unsafe")
+            self.assertEqual(notify.executable_problem("/bin/missing"), "doctor_hook_unusable")
+            self.assertEqual(notify.executable_problem("/usr/bin"), "doctor_hook_unusable")
+
+    def test_unsafe_hook_is_never_launched(self):
+        runner = Mock()
+        command = [os.path.abspath("notice-hook")]
+        notifier = notify.Notifier({"notify_command": command}, run=runner)
+        with patch.object(notify, "executable_problem", return_value="doctor_hook_unsafe") as check:
+            self.assertFalse(notify.sent_ok(notifier.send("box", "Title", "Body")))
+        check.assert_called_once_with(command[0])
+        runner.assert_not_called()
 
 
 class RestartWindowTests(unittest.TestCase):

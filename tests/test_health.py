@@ -36,6 +36,9 @@ class HealthTests(unittest.TestCase):
             handle.write("fixture")
         with open(paths.CRESSET_CONFIG, "w", encoding="utf-8") as handle:
             json.dump({"url": "https://relay.example", "secret_command": ["cat", token_path]}, handle)
+        adapter = patch.object(notify, "adapter_present", return_value=True)
+        self.adapter = adapter.start()
+        self.addCleanup(adapter.stop)
         self.now = NOON
         self.notifier = Notifier()
         self.engine = core.Core({"device": "box"}, policy.DEFAULT_POLICY, notifier=self.notifier,
@@ -111,27 +114,48 @@ class HealthTests(unittest.TestCase):
         run = Mock(return_value=SimpleNamespace(returncode=0))
         self.engine.notifier = notify.Notifier(self.engine.config, run=run)
         fetch = Mock()
-        for elapsed in (0, 3600, health.HEARTBEAT_EVERY_SECONDS - 3600):
-            self.now += elapsed
-            self.assertIsNone(poller.poll(self.engine, fetch=fetch))
+        with patch.object(notify, "executable_problem", return_value=None):
+            for elapsed in (0, 3600, health.HEARTBEAT_EVERY_SECONDS - 3600):
+                self.now += elapsed
+                self.assertIsNone(poller.poll(self.engine, fetch=fetch))
+            doctor = self.engine.handle({"op": "doctor"}, 0)
         fetch.assert_not_called()
         self.assertEqual(run.call_count, 2)
         self.assertEqual(run.call_args.args[0][-1], "box: Hearth is running\n0 request(s) are waiting.")
         self.assertNotIn("last_poll", health.load())
-        self.assertIn(["ok", "The last daily heartbeat went out under a minute ago."],
-                      self.engine.handle({"op": "doctor"}, 0)["checks"])
+        self.assertIn(["ok", "The last daily heartbeat went out under a minute ago."], doctor["checks"])
 
     def test_outage_warning_reaches_the_hook_when_the_relay_fails(self):
         self.engine.config["notify_command"] = [os.path.abspath("notice-hook")]
         run = Mock(return_value=SimpleNamespace(returncode=0))
         self.engine.notifier = notify.Notifier(self.engine.config, run=run)
-        with patch.object(notify, "call", return_value={"exit": 1}):
+        with patch.object(notify, "call", return_value={"exit": 1}), \
+                patch.object(notify, "executable_problem", return_value=None):
             self.engine.handle({"op": "request", "action": "run", "args": {"command": "id"}}, 0)
             self.poll(None)
             self.now += health.ALERT_AFTER_SECONDS
             self.poll(None)
         self.assertEqual(run.call_count, 3)
         self.assertIn("the notification relay did not answer", run.call_args.args[0][-1])
+
+    def test_missing_adapter_disables_remote_decisions_and_fails_doctor(self):
+        self.adapter.return_value = False
+        request = self.engine.handle({"op": "request", "action": "run", "args": {"command": "id"}}, 0)
+        fetch = Mock()
+        self.assertIsNone(poller.poll(self.engine, fetch=fetch))
+        fetch.assert_not_called()
+        self.assertEqual(store.load(request["id"])["state"], "pending")
+        self.assertIn(["fail", "Hearth cannot use the configured notification relay because its adapter is missing."],
+                      self.engine.handle({"op": "doctor"}, 0)["checks"])
+
+    def test_doctor_warns_about_an_unusable_hook_without_launching_it(self):
+        os.remove(paths.CRESSET_CONFIG)
+        self.engine.config["notify_command"] = [os.path.abspath("/no/such/program")]
+        with patch.object(notify.subprocess, "run") as run:
+            checks = self.engine.handle({"op": "doctor"}, 0)["checks"]
+        run.assert_not_called()
+        self.assertIn(["warn", "The notify_command program is missing or is not an executable regular file."], checks)
+        self.assertFalse(any("heartbeat" in text for _, text in checks))
 
 
 if __name__ == "__main__":
