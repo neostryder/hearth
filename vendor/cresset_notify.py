@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Cresset client kit, Python edition: one file, standard library only.
-
-Sends events and decisions to a Cresset instance with a per-sender mode (direct, both, cresset),
-a fallback to the sender's old path, and a local spool that retries in order. The Node edition
-(cresset-notify.mjs) has the same command line, the same config file, and the same spool format.
-"""
+"""The notification relay adapter sends events and decisions, supports fallback delivery, and retries queued items in order."""
 from __future__ import annotations
 
 import argparse
@@ -43,7 +38,7 @@ class NetworkError(Exception):
 
 
 class Rejected(Exception):
-    """Cresset refused the payload itself, so retrying the same payload cannot help."""
+    """The relay refused the payload itself, so retrying the same payload cannot help."""
 
     def __init__(self, status, detail):
         super().__init__("rejected with HTTP %s" % status)
@@ -158,7 +153,7 @@ def build_event(fields, sender):
         event["interrupt"] = bool(base["interrupt"])
     if base.get("count"):
         event["count"] = int(base["count"])
-    # A recovery: this event ends earlier open events of the same sender, so Cresset resolves them instead of opening a new warning.
+    # A recovery lets the relay resolve earlier open events from the same sender.
     for key in ("recovers", "recovers_class"):
         value = base.get(key)
         items = [value] if isinstance(value, str) else list(value or [])
@@ -255,7 +250,7 @@ def safe_file_name(name):
 
 
 def upload_file(sender, path, transport=None, token=None, private=False):
-    """Hand a local file (a PDF or an image, up to 5 MiB) to Cresset and return its public link: {"url", "bytes", "expires_at", ...}.
+    """The relay accepts a PDF or image up to 5 MiB and returns its public link and metadata.
 
     A private file has no public link: the result carries its "id" and a null "url", and only a report's email delivery reads it."""
     with open(path, "rb") as handle:
@@ -279,8 +274,7 @@ def upload_bytes(sender, name, data, transport=None, token=None, private=False):
 def upload_report(sender, html=None, text=None, attachments=(), subject=None, transport=None, token=None):
     """Upload a report's parts as private files and return the "mail" field for an event: {"html", "text", "attachments", "subject"} with file ids.
 
-    html and text are strings; attachments are local paths (up to three). Raises NetworkError or Rejected when any upload fails,
-    so a caller never posts an event that points at a file Cresset does not have."""
+    The html and text arguments are strings, and attachments holds up to three local paths. An upload failure raises NetworkError or Rejected because the event needs a reference to a file the relay received."""
     if html is None and text is None:
         raise ValueError("a report needs an html or a text body")
     mail = {}
@@ -542,7 +536,7 @@ class Spool:
             pass
 
     def park(self, kind, sender_name, key, payload, detail):
-        """Keep a payload Cresset refused, with the reason. It is never retried."""
+        """The spool keeps a payload the relay refused, with the reason, for inspection."""
         self.ensure()
         name = "%020d-%s.json" % (time.time_ns(), uuid.uuid4().hex[:8])
         target = os.path.join(self.rejected, name)
@@ -651,7 +645,7 @@ def run_fallback(sender, event, callback=None):
 
 
 def try_cresset(sender, kind, payload, transport=None, token=None):
-    """One attempt at Cresset. Returns {ok, ms, status, id, ...}; never raises for network trouble."""
+    """The result of one relay attempt includes any network error."""
     started = time.time()
     out = {"ok": False, "ms": 0}
     try:
@@ -680,10 +674,9 @@ def append_compare(sender, record):
 def deliver(sender, kind, payload, fallback=None, transport=None, token=None):
     """The one place the three modes are implemented. kind is "event" or "ask".
 
-    cresset: drain the spool, then try Cresset. On failure run the old path and spool the item.
-    both: run the old path and Cresset, spool a Cresset failure, and log one comparison line.
-    direct: run the old path only.
-    Returns a result dict with the keys mode, delivered, cresset, direct, and spooled.
+    Relay mode drains the spool and tries the relay. On failure, it uses the fallback and spools the item. Combined mode uses both delivery routes, spools relay failures, and logs a comparison. Direct mode uses the fallback only.
+
+    The result includes the selected mode, delivery results, and whether the item was spooled.
     """
     mode, mode_source, _, token = _resolve_mode(sender, token)
     name = sender["name"]
