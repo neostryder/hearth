@@ -60,7 +60,7 @@ class MintTests(unittest.TestCase):
                 patch.object(request, "_opener", opener), \
                 contextlib.redirect_stderr(errors), self.assertRaises(SystemExit):
             enroll.mint_source("https://cresset.example", "admin-token", "hearth-box")
-        self.assertIn("a Cresset source named hearth-box already exists", errors.getvalue())
+        self.assertIn("a notification relay source named hearth-box already exists", errors.getvalue())
 
     def test_plan_rejects_https_without_a_hostname(self):
         for url in ("https:///missing-host", "https://[unclosed", "http://cresset.example"):
@@ -115,6 +115,35 @@ class FakeSSH:
 
 
 class EnrollmentTests(unittest.TestCase):
+    def test_enrollment_without_a_relay_skips_token_creation_and_upload(self):
+        remote = FakeSSH()
+        args = ["hearth-enroll", "box", "--user", "user"]
+        with patch.object(sys, "argv", args), patch.dict(enroll.os.environ, HEARTH_CRESSET_URL=""), \
+                patch.object(enroll, "mint_source") as mint, patch.object(enroll, "admin_token") as admin, \
+                patch.object(enroll, "ssh", remote), patch.object(enroll, "copy_payload", return_value=True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(enroll.main(), 0)
+        mint.assert_not_called()
+        admin.assert_not_called()
+        self.assertEqual(len(remote.calls), 4)
+        self.assertNotIn("cresset", " ".join(remote.calls).lower())
+        self.assertTrue(remote.calls[-1].startswith("rm -rf "))
+
+    def test_local_plan_and_help_hide_relay_options(self):
+        for flag in ("--plan", "--help"):
+            args = ["hearth-enroll", "box", "--user", "user", flag]
+            output = io.StringIO()
+            with self.subTest(flag=flag), patch.object(sys, "argv", args), \
+                    patch.dict(enroll.os.environ, HEARTH_CRESSET_URL=""), contextlib.redirect_stdout(output):
+                if flag == "--plan":
+                    self.assertEqual(enroll.main(), 0)
+                else:
+                    with self.assertRaises(SystemExit) as result:
+                        enroll.main()
+                    self.assertEqual(result.exception.code, 0)
+            self.assertNotIn("cresset", output.getvalue().lower())
+            self.assertNotIn("--admin-token-command", output.getvalue())
+
     def run_enrollment(self, remote, expected_error):
         with tempfile.TemporaryDirectory() as directory:
             key = Path(directory) / "key.pub"
