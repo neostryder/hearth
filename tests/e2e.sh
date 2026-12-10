@@ -24,9 +24,11 @@ sleep 2
 run status "$id" | grep -q '"state": "done"' && echo "diag done"
 echo "== custom command waits, self-approve refused"
 rid=$(run request run --arg command=id --via hermes | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+run status | grep -q "$rid"
+run log | grep -Fq "The request ID is $rid."
 run approve "$rid" >/dev/null 2>&1 && { echo "FAIL self-approve allowed"; exit 1; } || echo "self-approve refused"
-echo "== admin grant executes it"
-HEARTH_DEV_ROOT=1 run grant "$rid" | grep -q '"state": "approved"'
+echo "== admin approval executes it"
+HEARTH_DEV_ROOT=1 run approve "$rid" | grep -q '"state": "approved"'
 sleep 2
 run status "$rid" | grep -q '"state": "done"' && echo "custom command done"
 echo "== pause blocks, resume restores"

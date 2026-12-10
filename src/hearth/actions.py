@@ -2,7 +2,8 @@ import os
 import re
 import subprocess
 
-from . import paths, policy, system
+from . import notify, paths, policy, system
+from .strings import TEXT
 
 OUTPUT_LIMIT = 4000
 SECRET_LINE = re.compile(r"token|secret|password|key\s*=|bearer|[a-z0-9+/_-]{32,}", re.I)
@@ -12,14 +13,6 @@ PAUSED_REASON = "remote help was paused"
 def steps_for(action, args, config):
     if action == "diag.uptime":
         return [["uptime"]]
-    if action == "notify.admin":
-        device = config.get("device", "this computer")
-        return [["env", "CRESSET_CONFIG=" + paths.CRESSET_CONFIG, "python3",
-                 os.path.join(paths.LIB, "cresset_notify.py"), "send",
-                 "--sender", config.get("sender", "hearth"),
-                 "--title", "Help wanted on " + device,
-                 "--description", args["message"], "--severity", "warning",
-                 "--component", "hearth", "--class", "help-wanted"]]
     if action == "update.hermes":
         user = config.get("primary_user")
         if not user:
@@ -52,6 +45,15 @@ def execute(action, args, config, run=subprocess.run, busy=is_busy, paused=lambd
     action = policy.canonical(action)
     if action == "system.restart" and busy():
         return {"ok": False, "exit": None, "output": "", "reason": "busy", "lines": 0}
+    if action == "notify.admin":
+        if paused():
+            return {"ok": False, "exit": None, "output": "", "reason": PAUSED_REASON, "lines": 0}
+        device = config.get("device", "this computer")
+        result = notify.Notifier(config, run=run).send(
+            config.get("sender", "hearth"), "Help wanted on " + device, args["message"],
+            severity="warning", event_class="help-wanted")
+        message = "" if notify.sent_ok(result) else TEXT["notice_logged"]
+        return {"ok": True, "exit": 0, "output": message, "reason": None, "lines": int(bool(message))}
     steps = steps_for(action, args, config)
     if steps is None:
         message = ""
