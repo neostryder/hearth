@@ -56,6 +56,7 @@ class PollerTests(unittest.TestCase):
     def test_deny_and_dismiss_end_the_request(self):
         self.run_poll([self.decision(state="answered", option_id="deny")])
         self.assertEqual(store.load(self.request_id)["state"], "denied")
+        self.assertEqual(store.load(self.request_id)["approver"], "relay")
 
     def test_dismissed_decision_denies(self):
         self.run_poll([self.decision(state="dismissed")])
