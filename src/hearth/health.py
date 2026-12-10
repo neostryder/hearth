@@ -95,6 +95,8 @@ def track(engine, outcome, now):
 
 
 def relay_checks(state, now):
+    if not notify.adapter_present():
+        return [("fail", TEXT["doctor_relay_adapter"])]
     lines = []
     try:
         with open(paths.CRESSET_CONFIG, "r", encoding="utf-8") as handle:
@@ -151,8 +153,11 @@ def checks(engine, now):
         lines.append(("warn", TEXT["doctor_group_missing"]))
     relay = notify.configured()
     command = notify.command_from(engine.config)
-    if command is None and "notify_command" in engine.config:
-        lines.append(("warn", TEXT["doctor_hook_invalid"]))
+    if "notify_command" in engine.config:
+        problem = "doctor_hook_invalid" if command is None else notify.executable_problem(command[0])
+        if problem:
+            lines.append(("warn", TEXT[problem]))
+            command = None
     if relay or command:
         state = load()
         if relay:
