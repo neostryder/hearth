@@ -31,7 +31,7 @@ The installer stages the new files and checks that they import before it swaps t
 On macOS, install the Command Line Tools so `/usr/bin/python3` is Python 3.9 or newer, then run the macOS installer:
 
 ```
-sudo /bin/bash ./installer/install-macos.sh --user NAME [--enable-nightly]
+sudo /bin/bash ./installer/install-macos.sh --user NAME [--admin-name NAME] [--enable-nightly]
 ```
 
 The macOS installer accepts the Linux options above and uses launchd. It copies the Hermes skills whose front matter lists `macos`, and it queues a Desktop build at nice 19 with low-priority I/O. That build does not wait for a game. You may need to turn on Remote Login in System Settings > General > Sharing. Homebrew, Cloudflare WARP, and Hermes Desktop each have their own OS and hardware requirements.
@@ -42,9 +42,9 @@ When you reinstall on macOS, `--user` sets the primary user. Nightly maintenance
 
 ### Upgrade
 
-Before upgrading, replace `notify.aaron` with `notify.admin` in callers and in the saved `auto_actions` list in `/etc/hearth/policy.json`. Then rerun the installer to update the installed files and skills. Any pending requests using the retired action name should be resubmitted with `notify.admin`.
+Rerun the installer to update the installed files and skills. Use `notify.admin` in new requests and policies. Hearth still accepts `notify.aaron` in requests, saved policies, and queued requests. Existing `notify_command` settings carry forward on reinstall.
 
-A reinstall preserves an existing notification relay and its adapter when the relay options are omitted. To switch to local-only approval, move the relay configuration JSON out of `/etc/hearth` before rerunning the installer. The relay configuration contains the `url` and `secret_command` fields. Keep the moved file and its token file accessible only to root. With local-only approval, the administrator uses `sudo hearth status ID`, `sudo hearth approve ID`, and `sudo hearth deny ID`.
+### Enrollment
 
 To enroll a Linux or macOS computer from the owner's computer, run the enrollment script:
 
@@ -73,11 +73,11 @@ The policy runs auto actions at once. Other requests enter the `pending` state. 
 
 Hearth applies approvals and denials under a file lock, and a request runs at most once. At the moment a request runs, the worker checks again that Hearth is not paused, that the request is still approved, and that the current policy still allows that approval. A new request or a new approval during a pause is refused and is not written to the activity log. A request that was already approved, and then reaches the worker after a pause starts, fails and does leave a line in the log.
 
-The primary user and programs running as that user can approve requests that the policy marks as self-approvable, and they can deny their own requests that meet that rule. Root can deny any pending request. Hearth always requires administrator approval for `run`, regardless of the policy lists. The policy also lists reserved names such as `security.change` and `account.change`. Hearth accepts those jobs through `run`, subject to administrator approval. A request that nobody answers within 24 hours expires the next time Hearth handles a command. The socket handler gives each client five seconds to send a complete request line.
+The primary user and programs running as that user can approve requests that the policy marks as self-approvable, and they can deny their own requests that meet that rule. Root can deny any pending request. Hearth always requires administrator approval for `run`, regardless of the policy lists. The policy also lists reserved names such as `security.change` and `account.change`. Hearth accepts those jobs through `run`, subject to administrator approval. When a request goes unanswered for 24 hours, it expires at the next scheduled check or when Hearth handles a command, whichever comes first. The socket handler gives each client five seconds to send a complete request line.
 
 ## Notifications
 
-The activity log records requests and their outcomes. The action log at `/var/log/hearth/actions.jsonl` records the text of each `notify.admin` message. When the administrator configures `notify_command`, Hearth also delivers pending-request notices, completion summaries, administrator messages, and a daily heartbeat. The command can receive a warning if approval checks go unanswered for 30 minutes with requests pending, and a notice when checks recover. Completion summaries contain the action, exit status, and output line count.
+The activity log records requests and their outcomes. The action log at `/var/log/hearth/actions.jsonl` records the text of each `notify.admin` message. When the administrator configures `notify_command`, Hearth also delivers pending-request notices, completion summaries, administrator messages, and a daily heartbeat. Completion summaries contain the action, exit status, and output line count.
 
 The administrator can add `notify_command` to `/etc/hearth/config.json` without reinstalling. The setting takes a JSON array of strings that starts with an absolute executable path. Hearth appends one argument containing the notice title and body. A pending notice includes the request ID, the action and its arguments, and the requester reason labeled as untrusted and shortened to 200 characters. If a custom command and reason make the description longer than 1000 characters, Hearth keeps 600 characters of the command and includes its original length and a shortened SHA-256 hash. Hearth runs the command as root, without a shell, with a five-second timeout, closed input, and discarded output. The notice command has no role in approving or denying requests.
 
@@ -107,7 +107,7 @@ The skill in hermes-skill/hearth tells the assistant to ask Hearth instead of us
 
 ## Policy
 
-Hearth reads `admin_name` from /etc/hearth/config.json, and from /etc/hearth/policy.json when config does not set it. That name appears in the activity log and in approval replies. A missing or blank value shows as "the administrator", with a capital letter when the name starts a sentence.
+Both installers and the enrollment tool accept `--admin-name NAME`. The installer saves the name as `admin_name` in `/etc/hearth/config.json`, and a reinstall preserves it unless you supply a new name. You can also add the setting to an existing configuration using `config.json.example` as a guide. Hearth uses the name in the activity log and approval replies, such as "Waiting for NAME to approve it." If the configuration has no name, Hearth checks `/etc/hearth/policy.json` for `admin_name`. If neither file supplies a name, Hearth uses "the administrator".
 
 The policy file /etc/hearth/policy.json sets which actions run without waiting for approval. The default auto list covers all diagnostics, `notify.admin`, OS updates, Flatpak updates, Homebrew updates, and Hermes updates. It also covers installs from short vetted Flatpak and Homebrew lists, and restarts between 02:00 and 05:00 local time. On macOS, `install.package` also uses Homebrew and waits for approval by default.
 
@@ -135,10 +135,11 @@ Run the unit tests, the installer tests, and the end-to-end test:
 python3 -m unittest discover -s tests
 sh tests/install-test.sh
 bash tests/install-macos-test.sh
+sh tests/place-desktop-test.sh
 sh tests/e2e.sh
 ```
 
-The unit tests pin the platform to Linux or macOS in each test, so they pass on any host. The Linux installer test and the end-to-end test need Linux, and the macOS installer test needs macOS.
+The unit tests use platform stubs where needed. The Linux installer and end-to-end tests need Linux. The macOS installer test covers syntax, plists, and simulated installations on Linux, and it runs additional installation and rollback checks on macOS.
 
 ## License
 

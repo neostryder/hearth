@@ -5,7 +5,7 @@ import time
 import uuid
 from contextlib import contextmanager
 
-from . import paths, system
+from . import paths, policy, system
 
 ID_PATTERN = re.compile(r"[0-9a-f]{10}")
 
@@ -54,9 +54,12 @@ def load(request_id):
         return None
     try:
         with open(request_path(request_id), "r", encoding="utf-8") as handle:
-            return json.load(handle)
+            item = json.load(handle)
     except FileNotFoundError:
         return None
+    if item and "action" in item:
+        item["action"] = policy.canonical(item["action"])
+    return item
 
 
 def all_requests():

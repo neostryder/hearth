@@ -1,5 +1,7 @@
+import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -12,6 +14,19 @@ THREE_AM = 3 * 60
 
 
 class EvaluateTests(unittest.TestCase):
+    def test_saved_policy_accepts_the_legacy_notice_action(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "policy.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump({"auto_actions": ["notify.aaron"]}, handle)
+            saved = policy.load_policy(path)
+            self.assertEqual(saved["auto_actions"], ["notify.admin"])
+            self.assertEqual(policy.evaluate(saved, "notify.admin", {"message": "x"}, NOON).kind, "auto")
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump({"never_self_approve": ["notify.aaron"]}, handle)
+            saved = policy.load_policy(path)
+        self.assertFalse(policy.evaluate(saved, "notify.admin", {"message": "x"}, NOON).self_approvable)
+
     def test_diagnostics_run_without_asking(self):
         self.assertEqual(policy.evaluate(BASE, "diag.disk", {}, NOON).kind, "auto")
 

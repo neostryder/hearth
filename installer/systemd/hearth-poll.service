@@ -1,5 +1,5 @@
 [Unit]
-Description=Hearth approval check
+Description=Hearth request expiration and heartbeat
 
 [Service]
 Type=oneshot

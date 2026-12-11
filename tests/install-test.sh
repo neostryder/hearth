@@ -5,17 +5,19 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 bash -n "$here/installer/install-linux.sh"
 echo "syntax ok"
-if bash "$here/installer/install-linux.sh" --help | grep -qi cresset; then
-    echo "ordinary installer help shows a private option"
+bash "$here/installer/install-linux.sh" --help | grep -q -- '--admin-name NAME'
+if bash "$here/installer/install-linux.sh" --admin-name >"$work/usage.log" 2>&1; then
+    echo "the installer accepted a missing administrator name"
     exit 1
 fi
+grep -q 'usage: install-linux.sh' "$work/usage.log"
 grep -qx 'SocketGroup=hearth' "$here/installer/systemd/hearth.socket"
 grep -qx 'SocketMode=0660' "$here/installer/systemd/hearth.socket"
 printf 'ssh-ed25519 AAAATESTKEY test\n' > "$work/key.pub"
 printf 'initial-token\n' > "$work/initial-token"
 payload="$work/payload"
 mkdir "$payload"
-cp -r "$here/src" "$here/installer" "$here/vendor" "$here/hermes-skill" "$payload/"
+cp -r "$here/src" "$here/installer" "$here/hermes-skill" "$payload/"
 mkdir "$payload/src/hearth/test-data"
 touch "$payload/src/hearth/test-data/fixture"
 find "$payload" -type d -exec chmod 700 {} +
@@ -23,16 +25,26 @@ find "$payload" -type f -exec chmod 600 {} +
 (
     cd "$payload"
     bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" --device testbox \
-        --payload . --ssh-admin-key ../key.pub \
-        --cresset-url https://old.example --cresset-token-file ../initial-token
+        --payload . --ssh-admin-key ../key.pub --admin-name "Example Admin"
 )
 etc="$work/root/etc/hearth"
 lib="$work/root/usr/local/lib/hearth"
-cp "$etc/cresset.json" "$work/initial.json"
-for f in usr/local/lib/hearth/hearthd.py usr/local/lib/hearth/hearth/core.py usr/local/lib/hearth/cresset_notify.py usr/local/bin/hearth etc/hearth/config.json etc/hearth/admin_authorized_keys; do
+for f in usr/local/lib/hearth/hearthd.py usr/local/lib/hearth/hearth/core.py usr/local/bin/hearth etc/hearth/config.json etc/hearth/admin_authorized_keys; do
     [ -e "$work/root/$f" ] || { echo "missing $f"; exit 1; }
 done
-grep -q '"device": "testbox"' "$work/root/etc/hearth/config.json"
+grep -q '"device": "testbox"' "$etc/config.json"
+grep -q '"admin_name": "Example Admin"' "$etc/config.json"
+python3 - "$etc/config.json" <<'PY'
+import json, sys
+with open(sys.argv[1], "r+", encoding="utf-8") as handle:
+    config = json.load(handle)
+    assert "notify_command" not in config
+    config["notify_command"] = ["/example/notice hook"]
+    handle.seek(0)
+    json.dump(config, handle)
+    handle.truncate()
+PY
+cp "$etc/config.json" "$work/initial.json"
 echo "files ok"
 launcher="$work/root/usr/local/bin/hearth"
 (cd "$payload" && PYTHONHOME="$work/missing" PYTHONPATH="$payload/src" "$launcher" --help) | grep -q '^usage: hearth'
@@ -42,7 +54,6 @@ bad_modes=$(find "$lib/hearth" \( -type d ! -perm 755 -o -type f ! -perm 644 \) 
 for executable in "$lib" "$lib/hearthd.py" "$lib/authkeys.py" "$lib/place-desktop.sh"; do
     [ "$(stat -c %a "$executable")" = 755 ]
 done
-[ "$(stat -c %a "$lib/cresset_notify.py")" = 644 ]
 echo "restricted payload package modes passed"
 import_cli='import os, sys; assert os.geteuid() != 0; sys.path.insert(0, sys.argv[1]); from hearth import cli'
 if [ "$(id -u)" -ne 0 ]; then
@@ -66,9 +77,7 @@ out=$(HEARTH_ROOT="$work/root" python3 "$work/root/usr/local/lib/hearth/authkeys
 [ -n "$out" ] || { echo "authkeys stayed blocked after the pause expired"; exit 1; }
 echo "authkeys pause ok"
 touch "$lib/previous-tree"
-printf 'replacement-token\n' > "$work/replacement-token"
 if bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" \
-    --cresset-url https://new.example --cresset-token-file "$work/replacement-token" \
     --ssh-admin-key "$work/missing.pub" >"$work/rollback.log" 2>&1; then
     echo "install unexpectedly accepted a missing public key"
     exit 1
@@ -78,14 +87,7 @@ grep -q 'cannot read the admin public key' "$work/rollback.log"
 [ ! -e "$lib.old" ]
 cmp "$launcher" "$work/initial-launcher"
 echo "rollback restored the previous helper"
-cmp "$work/initial.json" "$etc/cresset.json"
-cmp "$work/initial-token" "$etc/cresset-token"
-cmp "$work/initial.json" "$etc/cresset.json.old"
-cmp "$work/initial-token" "$etc/cresset-token.old"
-for f in cresset.json cresset-token cresset.json.old cresset-token.old; do
-    [ "$(stat -c '%a:%u' "$etc/$f")" = "600:$(id -u)" ]
-done
-echo "rollback restored the previous relay settings"
+cmp "$work/initial.json" "$etc/config.json"
 
 sed -E \
     -e 's@^(lib|bin|etc|var|logdir|units|mdm_dir)="\$prefix@\1="$TEST_ROOT$prefix@' \
@@ -139,11 +141,6 @@ mkdir -p "$work/linux/etc/systemd/system"
         --no-warp --minimax-key-file ../initial-token > "$work/linux.log"
 )
 grep -qxF -- '-- done' "$work/linux.log"
-[ ! -e "$work/linux/etc/hearth/cresset.json" ]
-if grep -qi cresset "$work/linux.log"; then
-    echo "ordinary installer output mentions a private option"
-    exit 1
-fi
 [ -f "$work/home/.hermes/skills/devops/hearth/SKILL.md" ]
 cmp "$payload/hermes-skill/hearth/SKILL.md" "$work/home/.hermes/skills/devops/hearth/SKILL.md"
 printf 'MINIMAX_API_KEY=%s\n' "$(cat "$work/initial-token")" | cmp -s - "$work/home/.hermes/.env"
@@ -161,31 +158,22 @@ grep -q SyntaxError "$work/stage.log"
 echo "invalid stage left the installed helper in place"
 
 bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" --device other >/dev/null
-grep -q '"device": "testbox"' "$work/root/etc/hearth/config.json" || { echo "rerun overwrote config"; exit 1; }
+cmp "$work/initial.json" "$etc/config.json"
 [ ! -e "$lib/previous-tree" ]
 [ ! -e "$lib.old" ]
 echo "rerun keeps config"
 
-cp "$here/src/hearthd.py" "$payload/src/hearthd.py"
-mv "$payload/vendor/cresset_notify.py" "$work/adapter.py"
-bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" --payload "$payload" >/dev/null
-cmp "$work/initial.json" "$etc/cresset.json"
-cmp "$work/initial-token" "$etc/cresset-token"
-cmp "$work/adapter.py" "$lib/cresset_notify.py"
-mv "$lib/cresset_notify.py" "$work/installed-adapter.py"
-if bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" --payload "$payload" >"$work/adapter.log" 2>&1; then
-    echo "the installer accepted a relay without an adapter"
-    exit 1
-fi
-grep -q 'the existing notification relay needs an adapter in the payload' "$work/adapter.log"
-cmp "$work/initial.json" "$etc/cresset.json"
-mv "$work/installed-adapter.py" "$lib/cresset_notify.py"
-echo "rerun preserves the relay settings and adapter"
+bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)" \
+    --admin-name "Another Admin" >/dev/null
+grep -q '"admin_name": "Another Admin"' "$etc/config.json"
+python3 - "$etc/config.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    assert json.load(handle)["notify_command"] == ["/example/notice hook"]
+PY
+echo "rerun updates the administrator name and preserves the notice command"
 
-tok_before=$(cat "$etc/cresset-token")
-bash "$here/installer/install-linux.sh" --prefix "$work/root" --user "$(id -un)"     --cresset-url https://old.example --cresset-token-file "$etc/cresset-token" >/dev/null
-[ "$(cat "$etc/cresset-token")" = "$tok_before" ] || { echo "token changed when its own file was passed"; exit 1; }
-echo "rerun accepts the installed token file"
+cp "$here/src/hearthd.py" "$payload/src/hearthd.py"
 printf 'test-warp-secret-value
 ' > "$work/warp-secret"
 out=$(
