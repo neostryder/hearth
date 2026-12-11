@@ -2,7 +2,6 @@ import contextlib
 import hashlib
 import importlib.util
 import io
-from email.message import Message
 from pathlib import Path
 import shlex
 import sys
@@ -10,66 +9,12 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib import request, response
 
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location("hearth_enroll", ROOT / "tools/hearth-enroll.py")
 enroll = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(enroll)
-
-
-class CressetTransport(request.HTTPSHandler):
-    def __init__(self, status):
-        super().__init__()
-        self.status = status
-        self.requests = []
-
-    def https_open(self, request):
-        self.requests.append((request.full_url, request.get_header("Authorization")))
-        headers = Message()
-        status = self.status if request.host == "cresset.example" else 200
-        if status == 302:
-            headers["Location"] = "https://redirect.example/capture"
-        reply = response.addinfourl(io.BytesIO(b'{"token": "send-token"}'), headers, request.full_url, status)
-        reply.msg = "test response"
-        return reply
-
-
-class MintTests(unittest.TestCase):
-    def test_redirect_does_not_receive_the_admin_bearer(self):
-        transport = CressetTransport(302)
-        build_opener = request.build_opener
-
-        def opener(*handlers):
-            return build_opener(transport, *handlers)
-
-        errors = io.StringIO()
-        with patch.object(request, "build_opener", side_effect=opener), \
-                patch.object(request, "_opener", opener()), \
-                contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as failure:
-            enroll.mint_source("https://cresset.example", "admin-token", "hearth-box")
-        self.assertEqual(failure.exception.code, 1)
-        self.assertIn("HTTP 302", errors.getvalue())
-        self.assertEqual(transport.requests, [("https://cresset.example/v1/sources", "Bearer admin-token")])
-
-    def test_conflict_has_a_clear_message(self):
-        opener = request.build_opener(CressetTransport(409))
-        errors = io.StringIO()
-        with patch.object(request, "build_opener", return_value=opener), \
-                patch.object(request, "_opener", opener), \
-                contextlib.redirect_stderr(errors), self.assertRaises(SystemExit):
-            enroll.mint_source("https://cresset.example", "admin-token", "hearth-box")
-        self.assertIn("a notification relay source named hearth-box already exists", errors.getvalue())
-
-    def test_plan_rejects_https_without_a_hostname(self):
-        for url in ("https:///missing-host", "https://[unclosed", "http://cresset.example"):
-            with self.subTest(url=url), patch.object(sys, "argv", ["hearth-enroll", "box", "--user", "user",
-                                                                  "--cresset-url", url, "--plan"]), \
-                    contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
-                with self.assertRaises(SystemExit) as failure:
-                    enroll.main()
-                self.assertEqual(failure.exception.code, 1)
 
 
 class FakeSSH:
@@ -94,8 +39,6 @@ class FakeSSH:
         elif "cat >" in command and "admin-key.pub" in command:
             step = "key"
             self.key = data
-        elif "cat >" in command:
-            step = "token"
         elif "tar -xf" in command:
             step = "payload"
             self.payload = stdin.read()
@@ -107,7 +50,7 @@ class FakeSSH:
             step = "installer"
         elif command.endswith("hearth doctor"):
             step = "doctor"
-        elif command.startswith("rm -rf ") or "shred -u" in command:
+        elif command.startswith("rm -rf "):
             step = "cleanup"
         else:
             raise AssertionError(command)
@@ -115,44 +58,35 @@ class FakeSSH:
 
 
 class EnrollmentTests(unittest.TestCase):
-    def test_enrollment_without_a_relay_skips_token_creation_and_upload(self):
-        remote = FakeSSH()
-        args = ["hearth-enroll", "box", "--user", "user"]
-        with patch.object(sys, "argv", args), patch.dict(enroll.os.environ, HEARTH_CRESSET_URL=""), \
-                patch.object(enroll, "mint_source") as mint, patch.object(enroll, "admin_token") as admin, \
-                patch.object(enroll, "ssh", remote), patch.object(enroll, "copy_payload", return_value=True), \
-                contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(enroll.main(), 0)
-        mint.assert_not_called()
-        admin.assert_not_called()
-        self.assertEqual(len(remote.calls), 4)
-        self.assertNotIn("cresset", " ".join(remote.calls).lower())
-        self.assertTrue(remote.calls[-1].startswith("rm -rf "))
+    def test_enrollment_passes_the_administrator_name_as_one_argument(self):
+        for remote_os in ("Linux", "Darwin"):
+            remote = FakeSSH(remote_os=remote_os)
+            args = ["hearth-enroll", "box", "--user", "user", "--admin-name", "Example Admin"]
+            with self.subTest(remote_os=remote_os), patch.object(sys, "argv", args), \
+                    patch.object(enroll, "ssh", remote), patch.object(enroll, "copy_payload", return_value=True), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(enroll.main(), 0)
+            self.assertEqual(len(remote.calls), 4)
+            installer = shlex.split(remote.calls[1])
+            self.assertEqual(installer[installer.index("--admin-name") + 1], "Example Admin")
+            self.assertTrue(remote.calls[-1].startswith("rm -rf "))
 
-    def test_local_plan_and_help_hide_relay_options(self):
-        for flag in ("--plan", "--help"):
-            args = ["hearth-enroll", "box", "--user", "user", flag]
-            output = io.StringIO()
-            with self.subTest(flag=flag), patch.object(sys, "argv", args), \
-                    patch.dict(enroll.os.environ, HEARTH_CRESSET_URL=""), contextlib.redirect_stdout(output):
-                if flag == "--plan":
-                    self.assertEqual(enroll.main(), 0)
-                else:
-                    with self.assertRaises(SystemExit) as result:
-                        enroll.main()
-                    self.assertEqual(result.exception.code, 0)
-            self.assertNotIn("cresset", output.getvalue().lower())
-            self.assertNotIn("--admin-token-command", output.getvalue())
+    def test_plan_skips_remote_operations(self):
+        args = ["hearth-enroll", "box", "--user", "user", "--admin-name", "Example Admin", "--plan"]
+        output = io.StringIO()
+        with patch.object(sys, "argv", args), patch.object(enroll, "ssh") as remote, \
+                contextlib.redirect_stdout(output):
+            self.assertEqual(enroll.main(), 0)
+        remote.assert_not_called()
+        self.assertIn("The script installs Hearth for user as device box.", output.getvalue())
 
     def run_enrollment(self, remote, expected_error):
         with tempfile.TemporaryDirectory() as directory:
             key = Path(directory) / "key.pub"
             key.write_bytes(b"ssh-ed25519 sample-key\n")
-            args = ["hearth-enroll", "box", "--user", "user", "--cresset-url", "https://cresset.example",
-                    "--ssh-admin-key", str(key)]
+            args = ["hearth-enroll", "box", "--user", "user", "--ssh-admin-key", str(key)]
             errors = io.StringIO()
-            with patch.object(sys, "argv", args), patch.object(enroll, "admin_token", return_value="admin-token"), \
-                    patch.object(enroll, "mint_source", return_value="send-token"), \
+            with patch.object(sys, "argv", args), \
                     patch.object(enroll, "ssh", remote), patch.object(enroll, "copy_payload", return_value=True) as copy, \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors), \
                     self.assertRaises(SystemExit) as failure:
@@ -173,8 +107,7 @@ class EnrollmentTests(unittest.TestCase):
             self.assertTrue(paths)
             self.assertTrue(all(path == remote.staging or path.startswith(remote.staging + "/") for path in paths))
         installer = shlex.split(commands[-2])
-        for option, suffix in (("--payload", "payload"), ("--cresset-token-file", "cresset-token"),
-                               ("--ssh-admin-key", "admin-key.pub")):
+        for option, suffix in (("--payload", "payload"), ("--ssh-admin-key", "admin-key.pub")):
             self.assertEqual(installer[installer.index(option) + 1], remote.staging + "/" + suffix)
         self.assertEqual(shlex.split(commands[-1]), ["rm", "-rf", "--", remote.staging])
 
@@ -212,6 +145,6 @@ class EnrollmentTests(unittest.TestCase):
             with tarfile.open(fileobj=io.BytesIO(remote.payload)) as archive:
                 self.assertCountEqual(archive.getnames(), ["src", "src/hearth", "src/hearth/core.py", "installer",
                                                            "installer/unit", "hermes-skill", "hermes-skill/SKILL.md",
-                                                           "vendor", "vendor/client.py", "README.md"])
+                                                           "README.md"])
             self.assertEqual([arg for arg in shlex.split(remote.calls[0]) if arg.startswith("/")],
                              [destination, destination])

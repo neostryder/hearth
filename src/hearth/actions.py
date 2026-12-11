@@ -49,9 +49,7 @@ def execute(action, args, config, run=subprocess.run, busy=is_busy, paused=lambd
         if paused():
             return {"ok": False, "exit": None, "output": "", "reason": PAUSED_REASON, "lines": 0}
         device = config.get("device", "this computer")
-        result = notify.Notifier(config, run=run).send(
-            config.get("sender", "hearth"), "Help wanted on " + device, args["message"],
-            severity="warning", event_class="help-wanted")
+        result = notify.Notifier(config, run=run).send("Help wanted on " + device, args["message"])
         message = "" if notify.sent_ok(result) else TEXT["notice_logged"]
         return {"ok": True, "exit": 0, "output": message, "reason": None, "lines": int(bool(message))}
     steps = steps_for(action, args, config)

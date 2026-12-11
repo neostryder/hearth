@@ -155,7 +155,7 @@ class Core:
         return {"ok": True, "device": self.device, "paused": store.read_pause(now) is not None}
 
     def op_request(self, message, peer_uid, now):
-        action = message.get("action")
+        action = policy_module.canonical(message.get("action"))
         args = message.get("args") or {}
         problem = policy_module.validate_args(action, args)
         if problem == "unknown action":
@@ -189,8 +189,7 @@ class Core:
         waiting = self.phrase("waiting") + " " + TEXT["waiting_id"].format(id=item["id"])
         store.activity(self.line(item, waiting), now)
         title = self.sender + ": " + describe(action, args, self.config, self.policy)
-        outcome = self.notifier.ask(self.sender, title, decision_detail(item),
-                                    "hearth:" + self.device + ":" + item["id"])
+        outcome = self.notifier.send(title, "Request ID: " + item["id"] + "\n" + decision_detail(item))
         if outcome is not None and not notify_module.sent_ok(outcome):
             store.activity(TEXT["notice_failed"].format(id=item["id"]), now)
         with store.locked():
@@ -248,7 +247,7 @@ class Core:
             return {"ok": False, "error": TEXT["need_root"]}
         return self.op_approve(message, peer_uid, now)
 
-    def op_deny(self, message, peer_uid, now, *, via_relay=False):
+    def op_deny(self, message, peer_uid, now):
         with store.locked():
             item, failure = self.pending_item(message, now)
             if failure:
@@ -259,9 +258,6 @@ class Core:
                 user = system.user_name(peer_uid)
                 actor = "self:" + user
                 tail = TEXT["denied_self"].format(user=user)
-            elif via_relay:
-                actor = "relay"
-                tail = TEXT["denied_relay"]
             else:
                 actor = "admin"
                 tail = self.phrase("denied_admin", start=True)
@@ -361,8 +357,6 @@ class Core:
         store.activity(self.line(item, tail), now)
         store.record({"id": item["id"], "action": item["action"], "args": item["args"],
                       "who": item["who"], "approver": item["approver"], "ok": result["ok"]}, now)
-        severity = "transactional" if item["approver"] == "policy" else "info"
         summary = "{} | exit {} | {} output lines".format(item["action"], result["exit"], result["lines"])
-        self.notifier.send(self.sender, self.device + " " + item["action"], summary,
-                           severity=severity, fingerprint="hearth:" + self.device + ":" + item["action"])
+        self.notifier.send(self.device + " " + item["action"], summary)
         return item

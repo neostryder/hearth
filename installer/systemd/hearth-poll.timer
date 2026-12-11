@@ -1,5 +1,5 @@
 [Unit]
-Description=Hearth approval check every minute
+Description=Hearth request expiration and heartbeat timer
 
 [Timer]
 OnBootSec=2min

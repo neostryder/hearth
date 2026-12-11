@@ -12,10 +12,7 @@ for plist in "$here"/installer/launchd/*.plist; do
     python3 -c 'import plistlib,sys; plistlib.load(open(sys.argv[1],"rb"))' "$plist"
 done
 echo "macOS installer syntax and launchd plist checks passed"
-if bash "$installer" --help | grep -qi cresset; then
-    echo "ordinary installer help shows a private option"
-    exit 1
-fi
+bash "$installer" --help | grep -q -- '--admin-name NAME'
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -38,7 +35,7 @@ reject() {
     [ ! -e "$root" ]
 }
 
-for flag in --user --device --payload --prefix --cresset-url --cresset-token-file --ssh-admin-key \
+for flag in --user --device --admin-name --payload --prefix --ssh-admin-key \
     --minimax-key-file --warp-org --warp-client-id --warp-secret-file; do
     reject 'usage: install-macos.sh' "$flag"
 done
@@ -47,8 +44,6 @@ reject '--device requires' --device '.bad'
 reject '--device requires' --device 'foo/bar'
 reject '--device requires' --device "$(printf '%042d' 0)"
 reject '--device requires' --device $'testbox\n'
-reject 'the notification relay address and token file go together' --cresset-url https://example.test
-reject 'the notification relay address and token file go together' --cresset-token-file "$work/input"
 for key in key invalid.pub multiple.pub private-marker.pub; do
     reject '--ssh-admin-key requires a single-line SSH public key' --ssh-admin-key "$work/$key"
 done
@@ -56,7 +51,7 @@ echo "macOS installer input validation checks passed"
 
 payload="$work/payload"
 mkdir "$payload"
-cp -R "$here/src" "$here/installer" "$here/vendor" "$here/hermes-skill" "$payload/"
+cp -R "$here/src" "$here/installer" "$here/hermes-skill" "$payload/"
 mkdir "$payload/src/hearth/test-data" "$payload/hermes-skill/hearth/test-data"
 touch "$payload/src/hearth/test-data/fixture" "$payload/hermes-skill/hearth/test-data/fixture"
 find "$payload" -type d -exec chmod 700 {} +
@@ -73,7 +68,6 @@ from pathlib import Path
 lib = Path(sys.argv[1])
 for path in (lib, lib / "hearthd.py", lib / "authkeys.py", lib / "place-desktop.sh"):
     assert stat.S_IMODE(path.stat().st_mode) == 0o755, path
-assert stat.S_IMODE((lib / "cresset_notify.py").stat().st_mode) == 0o644
 PY
     echo "restricted payload package modes passed"
     import_cli='import os, sys; assert os.geteuid() != 0; sys.path.insert(0, sys.argv[1]); from hearth import cli'
@@ -361,33 +355,47 @@ echo "macOS Homebrew owner selection checks passed"
         bash "$work/darwin-installer.sh" --payload "$payload" --user standard --device testbox "$@"
     }
     shim_prefix="$work/shim prefix"
-    TEST_ROOT= run_darwin --prefix "$shim_prefix" --cresset-url https://example.test \
-        --cresset-token-file "$work/input" > "$work/shim-prefix.log"
+    TEST_ROOT= run_darwin --prefix "$shim_prefix" --admin-name "Example Admin" > "$work/shim-prefix.log"
     check_package "$shim_prefix/usr/local/lib/hearth"
     launcher="$shim_prefix/usr/local/bin/hearth"
     (cd "$payload" && PYTHONHOME="$work/missing" PYTHONPATH="$payload/src" "$launcher" --help) | grep -q '^usage: hearth'
-    cp "$shim_prefix/etc/hearth/cresset.json" "$work/shim-relay.json"
-    mv "$payload/vendor/cresset_notify.py" "$work/adapter.py"
+    config="$shim_prefix/etc/hearth/config.json"
+    python3 - "$config" <<'PY'
+import json, sys
+with open(sys.argv[1], "r+", encoding="utf-8") as handle:
+    config = json.load(handle)
+    assert config["admin_name"] == "Example Admin"
+    assert "notify_command" not in config
+    config["notify_command"] = ["/example/notice hook"]
+    handle.seek(0)
+    json.dump(config, handle)
+    handle.truncate()
+PY
+    cp "$config" "$work/shim-config.json"
     TEST_ROOT= run_darwin --prefix "$shim_prefix" >> "$work/shim-prefix.log"
-    cmp "$work/shim-relay.json" "$shim_prefix/etc/hearth/cresset.json"
-    cmp "$work/input" "$shim_prefix/etc/hearth/cresset-token"
-    cmp "$work/adapter.py" "$shim_prefix/usr/local/lib/hearth/cresset_notify.py"
-    mv "$work/adapter.py" "$payload/vendor/cresset_notify.py"
-    echo "macOS reinstall preserves the relay settings and adapter"
+    cmp "$work/shim-config.json" "$config"
+    TEST_ROOT= run_darwin --prefix "$shim_prefix" --admin-name "Another Admin" >> "$work/shim-prefix.log"
+    python3 - "$config" "$work/shim-config.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as handle:
+    actual = json.load(handle)
+with open(sys.argv[2], encoding="utf-8") as handle:
+    previous = json.load(handle)
+assert actual == {**previous, "admin_name": "Another Admin"}
+PY
+    echo "macOS reinstall updates the administrator name and preserves the notice command"
     mkdir -p "$TEST_ROOT/opt/homebrew/bin"
     printf '#!/bin/sh\n' > "$TEST_ROOT/opt/homebrew/bin/brew"
     chmod +x "$TEST_ROOT/opt/homebrew/bin/brew"
     (
         cd "$payload"
         [ -O . ] && [ "$(find . -prune -perm 700 -print)" = . ] || exit 1
-        TEST_PREFIX_OWNER=caller run_darwin --payload . --minimax-key-file ../input \
-            --cresset-url https://example.test --cresset-token-file ../input > "$work/standard.log"
+        TEST_PREFIX_OWNER=caller run_darwin --payload . --minimax-key-file ../input > "$work/standard.log"
     )
     for expected in 'caller install --cask cloudflare-warp' 'standard Hermes install' \
         'standard hermes config set model.provider minimax' 'standard hermes config set model.default MiniMax-M4'; do
         grep -qxF "$expected" "$TEST_LOG"
     done
-    cmp -s "$TEST_ROOT/etc/hearth/cresset-token" "$work/input"
     grep -qF '"brew_user": "caller"' "$TEST_ROOT/etc/hearth/config.json"
     [ -f "$TEST_ROOT/Users/standard/.hermes/skills/devops/hearth/SKILL.md" ]
     python3 - "$TEST_ROOT" "$work/input" <<'PY'
@@ -536,7 +544,7 @@ mkdir -p "$root/usr/local/lib" "$root/usr/local/bin"
 chmod 775 "$root/usr/local/lib" "$root/usr/local/bin"
 out=$(bash "$installer" --prefix "$root" --user "$user" --device testbox \
     --payload "$payload" --ssh-admin-key "$work/key.pub" --owner-approval-only \
-    --cresset-url https://example.test --cresset-token-file "$work/input" \
+    --admin-name "Example Admin" \
     --warp-org testteam --warp-client-id test.access --warp-secret-file "$work/input")
 case "$out" in *"test value"*) echo "the installer printed a secret"; exit 1 ;; esac
 case "$out" in *"skipping the Hermes Desktop build"*) ;; *) exit 1 ;; esac
@@ -550,9 +558,7 @@ for plist in helper poll maintenance; do
     [ "$(stat -f %Lp "$root/Library/LaunchDaemons/com.hearth.$plist.plist")" = 644 ]
 done
 mdm="$root/Library/Managed Preferences/com.cloudflare.warp.plist"
-for private in "$etc/cresset-token" "$etc/cresset.json" "$mdm"; do
-    [ "$(stat -f %Lp "$private")" = 600 ]
-done
+[ "$(stat -f %Lp "$mdm")" = 600 ]
 python3 - "$mdm" "$work/input" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], "rb") as handle:
@@ -580,19 +586,16 @@ grep -q SyntaxError "$work/stage.log"
 
 mv "$root/Library/LaunchDaemons/com.hearth.poll.plist" "$work/poll.plist"
 mkdir "$root/Library/LaunchDaemons/com.hearth.poll.plist"
-printf 'test replacement\n' > "$work/replacement"
 new_user="${user}_other"
 cp "$etc/config.json" "$work/config.json"
 if bash "$installer" --prefix "$root" --user "$new_user" --device testbox \
-    --cresset-url https://other.example.test --cresset-token-file "$work/replacement" >"$work/rollback.log" 2>&1; then
+    --admin-name "Another Admin" >"$work/rollback.log" 2>&1; then
     echo "the installer accepted a directory in place of a plist"
     exit 1
 fi
 [ -f "$lib/previous-tree" ]
 [ ! -e "$lib.old" ]
-cmp -s "$etc/cresset-token" "$work/input"
 cmp -s "$etc/config.json" "$work/config.json"
-grep -q 'https://example.test' "$etc/cresset.json"
 rmdir "$root/Library/LaunchDaemons/com.hearth.poll.plist"
 mv "$work/poll.plist" "$root/Library/LaunchDaemons/com.hearth.poll.plist"
 
@@ -620,8 +623,7 @@ for signal in INT TERM; do
     [ ! -e "$lib.old" ]
 done
 
-bash "$installer" --prefix "$root" --user "$new_user" --device "$(printf '%041d' 0)" \
-    --cresset-url https://example.test --cresset-token-file "$etc/cresset-token" >/dev/null
+bash "$installer" --prefix "$root" --user "$new_user" --device "$(printf '%041d' 0)" >/dev/null
 python3 - "$etc/config.json" "$work/config.json" "$new_user" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as handle:
@@ -630,7 +632,6 @@ with open(sys.argv[2], encoding="utf-8") as handle:
     previous = json.load(handle)
 assert actual == {**previous, "primary_user": sys.argv[3]}
 PY
-cmp -s "$etc/cresset-token" "$work/input"
 [ ! -e "$lib/previous-tree" ]
 [ ! -e "$lib.old" ]
 echo "macOS prefix install, idempotence, and rollback checks passed"

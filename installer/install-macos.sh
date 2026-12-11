@@ -17,8 +17,6 @@ minimax_key_file=""
 enable_nightly=0
 owner_approval_only=0
 admin_key=""
-cresset_url=""
-cresset_token_file=""
 
 usage() {
     cat <<'EOF'
@@ -26,7 +24,7 @@ usage: install-macos.sh [options]
   --user NAME              the person who uses this computer (required)
   --device NAME            short name for this computer (default: hostname)
   --admin-name NAME        how messages refer to the person who approves requests (default: the administrator)
-  --payload DIR            folder holding src, vendor, hermes-skill and installer
+  --payload DIR            folder holding src, hermes-skill, and installer
   --ssh-admin-key FILE     public key that may sign in as hearth-admin
   --enable-nightly         turn on nightly maintenance
   --owner-approval-only    only the owner can approve requests outside the auto list
@@ -43,7 +41,7 @@ EOF
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --user|--device|--admin-name|--payload|--cresset-url|--cresset-token-file|--ssh-admin-key|--minimax-key-file|--warp-org|--warp-client-id|--warp-secret-file|--prefix)
+        --user|--device|--admin-name|--payload|--ssh-admin-key|--minimax-key-file|--warp-org|--warp-client-id|--warp-secret-file|--prefix)
             case "${2-}" in
                 ""|-h|--*) echo "missing value for $1" >&2; usage >&2; exit 2 ;;
             esac
@@ -54,8 +52,6 @@ while [ $# -gt 0 ]; do
         --device) device="$2"; shift 2 ;;
         --admin-name) admin_name="$2"; shift 2 ;;
         --payload) payload="$2"; shift 2 ;;
-        --cresset-url) cresset_url="$2"; shift 2 ;;
-        --cresset-token-file) cresset_token_file="$2"; shift 2 ;;
         --ssh-admin-key) admin_key="$2"; shift 2 ;;
         --enable-nightly) enable_nightly=1; shift ;;
         --owner-approval-only) owner_approval_only=1; shift ;;
@@ -73,7 +69,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-for path_var in payload cresset_token_file admin_key minimax_key_file warp_secret_file; do
+for path_var in payload admin_key minimax_key_file warp_secret_file; do
     case "${!path_var}" in
         ""|/*) ;;
         *) printf -v "$path_var" '%s/%s' "$PWD" "${!path_var}" ;;
@@ -88,12 +84,6 @@ case "$primary_user" in
 esac
 [[ "$device" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,40}$ ]] \
     || fail "--device requires 1 to 41 letters, digits, dots, underscores, or hyphens, starting with a letter or digit"
-if [ -n "$cresset_url$cresset_token_file" ]; then
-    [ -n "$cresset_url" ] && [ -n "$cresset_token_file" ] \
-        || fail "the notification relay address and token file go together"
-    [ -r "$cresset_token_file" ] || fail "the installer cannot read the notification relay token file"
-    [ -f "$payload/vendor/cresset_notify.py" ] || fail "the payload is missing the notification relay adapter"
-fi
 if [ -n "$admin_key" ]; then
     [ -f "$admin_key" ] && [ -r "$admin_key" ] || fail "cannot read the admin public key"
     if ! awk '/PRIVATE KEY/ {exit 1} END {if (NR != 1) exit 1}' < "$admin_key" \
@@ -302,7 +292,7 @@ fi
 
 install_shared_dirs "$(dirname "$lib")" "$bin" "$units"
 install -d -m 755 "$etc" "$var" "$logdir"
-install -d -m 700 "$etc/spool" "$var/requests"
+install -d -m 700 "$var/requests"
 install -d -m 750 "$var/sock"
 
 backup="$lib.old"
@@ -427,15 +417,6 @@ find "$stage/hearth" -type f -exec chmod 644 {} '+'
 install -m 755 "$payload/src/hearthd.py" "$stage/hearthd.py"
 install -m 755 "$payload/src/authkeys.py" "$stage/authkeys.py"
 install -m 755 "$payload/installer/place-desktop.sh" "$stage/place-desktop.sh"
-adapter="$payload/vendor/cresset_notify.py"
-if [ ! -f "$adapter" ] && [ -f "$etc/cresset.json" ]; then
-    adapter="$lib/cresset_notify.py"
-    [ -f "$adapter" ] || fail "the existing notification relay needs an adapter in the payload"
-fi
-if [ -f "$adapter" ]; then
-    install -m 644 "$adapter" "$stage/cresset_notify.py"
-    (cd "$stage" && PYTHONPATH="$PWD" "$python3" -s -B -c 'import cresset_notify')
-fi
 chmod -R go-w "$stage"
 (cd "$stage" && PYTHONPATH="$PWD" "$python3" -s -B -c 'import hearthd, authkeys; from hearth import cli')
 
@@ -492,35 +473,6 @@ with open(path, "w", encoding="utf-8") as handle:
     json.dump(policy, handle, indent=2)
 os.chmod(path, 0o644)
 PY
-fi
-
-if [ -n "$cresset_url" ] && [ -n "$cresset_token_file" ]; then
-    for file in "$etc/cresset-token" "$etc/cresset.json"; do
-        save_file "$file"
-        if [ -f "$file" ]; then
-            save_file "$file.old"
-            install -m 600 "$file" "$file.old"
-        fi
-    done
-    if ! [ "$cresset_token_file" -ef "$etc/cresset-token" ]; then
-        install -m 600 "$cresset_token_file" "$etc/cresset-token"
-    fi
-    (umask 077
-     "$python3" - "$etc/cresset.json" "$cresset_url" "$etc/cresset-token" <<'PY'
-import json, os, sys
-path, url, token_path = sys.argv[1:4]
-config = {
-    "url": url,
-    "token_key": "hearth",
-    "secret_command": ["cat", token_path],
-    "default_mode": "cresset",
-    "timeout_seconds": 6,
-}
-with open(path, "w", encoding="utf-8") as handle:
-    json.dump(config, handle, indent=2)
-os.chmod(path, 0o600)
-PY
-    )
 fi
 
 if [ -n "$admin_key" ]; then
